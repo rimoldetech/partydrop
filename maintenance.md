@@ -68,6 +68,15 @@ Change the `tag_name` to test an update, or the `digest` to test a mismatch.
 
 ## Releasing
 
-There's nothing to build; the scripts are the release. Create the release and tag on GitHub, attach nothing, and paste the `changes.md` entry into the notes.
+The Release workflow does the packaging and the notes. You create the release, it fills it in.
+
+1. Bump `PD_VERSION` in `partydrop.sh` and `$PdVersion` in `partydrop.ps1` to the new version.
+2. Add the entry at the top of `changes.md`, header in the usual form: `2027.01.15 - 1.2.0, short title`. The workflow finds the entry by that version number.
+3. Commit and push.
+4. On GitHub, create and publish the release with a new tag, `v1.2.0` (or `1.2.0`, either works). Leave the title and notes empty, since the workflow overwrites both.
+5. Actions, Release, Run workflow, and give it the tag.
+6. Check the release: it should be titled `partydrop 1.2.0`, have the `changes.md` entry as its notes with a "Full changelog" link to the previous version, and have `partydrop-1.2.0.zip` attached.
+
+The workflow stops before touching anything if the release doesn't exist, if either script's version doesn't match the tag, if `changes.md` has no entry for it, or if the embedded templates have drifted. Running it again on the same tag replaces the zip and the notes, so a fix is just a re-run.
 
 Now partydrop is checked against current upstream, linted, and ready for the next couple of months.

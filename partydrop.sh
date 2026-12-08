@@ -212,6 +212,26 @@ version_set() { # key tag
     mv -f -- "$vtmp" "$vfile"
 }
 
+# random_string length charset
+# Reads fixed 512-byte blocks from /dev/urandom instead of an endless stream:
+# with SIGPIPE ignored (GitHub's macOS runners, some launchers), BSD tr never
+# notices its reader is gone and spins forever. tr -dc keeps whole bytes that
+# are in the set, so every character is equally likely.
+random_string() {
+    rs=""
+    while [ "${#rs}" -lt "$1" ]; do
+        rs=$rs$(dd if=/dev/urandom bs=512 count=1 2>/dev/null | LC_ALL=C tr -dc "$2")
+    done
+    # Strip one character at a time until $1 are left, then cut that tail off.
+    rs_tail=$rs
+    rs_i=0
+    while [ "$rs_i" -lt "$1" ]; do
+        rs_tail=${rs_tail#?}
+        rs_i=$((rs_i + 1))
+    done
+    printf '%s\n' "${rs%"$rs_tail"}"
+}
+
 ask_yes_no() { # prompt -> 0 on yes
     printf '%s ' "$1"
     answer=""
@@ -667,7 +687,7 @@ if [ "$tunnel" = yes ]; then
     fi
 fi
 
-password=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | dd bs=1 count=20 2>/dev/null)
+password=$(random_string 20 'A-Za-z0-9')
 [ "${#password}" -eq 20 ] || die "Could not generate a password."
 
 if [ "$local_only" -eq 1 ]; then

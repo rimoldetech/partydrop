@@ -231,13 +231,28 @@ function Invoke-VerifiedDownload([string]$Url, [string]$Digest, [string]$OutFile
         Write-Warn "GitHub lists no SHA256 for $leaf. Accepting it unverified."
         return $true
     }
-    $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $OutFile).Hash.ToLowerInvariant()
+    $got = Get-Sha256Hex -Path $OutFile
     if ($got -ne $Digest) {
         Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
         Write-Warn "SHA256 mismatch for $leaf. Expected $Digest, got $got."
         return $false
     }
     return $true
+}
+
+# .NET instead of Get-FileHash: Windows PowerShell 5.1 started from a
+# PowerShell 7 window inherits its module path and cannot load Get-FileHash.
+function Get-Sha256Hex([string]$Path) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $bytes = $sha.ComputeHash($stream)
+    }
+    finally {
+        $stream.Dispose()
+        $sha.Dispose()
+    }
+    return ([System.BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
 }
 
 function Install-ReleaseBinary([string]$Key, [string]$Repo, [string]$AssetName, [string]$Dest) {
@@ -332,17 +347,17 @@ function Test-Ipv6Loopback {
     }
 }
 
-function Get-RandomSecret([int]$Length = 20) {
-    $chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
-    # Bytes at or above 248 are thrown away, so every character is equally likely.
-    $limit = 256 - (256 % $chars.Length)
+function Get-RandomString([int]$Length, [string]$Chars) {
+    # Bytes at or above the last whole multiple of the set size are thrown
+    # away, so every character is equally likely.
+    $limit = 256 - (256 % $Chars.Length)
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
     $buf = New-Object byte[] 1
     $sb = New-Object System.Text.StringBuilder
     try {
         while ($sb.Length -lt $Length) {
             $rng.GetBytes($buf)
-            if ($buf[0] -lt $limit) { [void]$sb.Append($chars[$buf[0] % $chars.Length]) }
+            if ($buf[0] -lt $limit) { [void]$sb.Append($Chars[$buf[0] % $Chars.Length]) }
         }
     }
     finally {
@@ -452,7 +467,7 @@ function Invoke-Main {
         }
     }
 
-    $script:AdminSecret = Get-RandomSecret -Length 20
+    $script:AdminSecret = Get-RandomString -Length 20 -Chars 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
     if ($script:LocalOnlyMode) {
         $script:Bind = '127.0.0.1'
         if (Test-Ipv6Loopback) { $script:Bind = '127.0.0.1,::1' }

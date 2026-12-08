@@ -29,8 +29,10 @@ jobs:
         run: |
           sh ./partydrop.sh -T </dev/null >out.log 2>&1 &
           ok=0
+          pid=$!
           for i in $(seq 1 90); do
             if curl -sf -A Mozilla -o page.html http://127.0.0.1:3923/; then ok=1; break; fi
+            kill -0 "$pid" 2>/dev/null || { echo "partydrop exited early"; break; }
             sleep 2
           done
           cat out.log
@@ -69,7 +71,10 @@ jobs:
           $page = $null
           for ($i = 0; $i -lt 90; $i++) {
             try { $page = Invoke-WebRequest -UseBasicParsing -UserAgent Mozilla -Uri http://127.0.0.1:3923/; break }
-            catch { Start-Sleep -Seconds 2 }
+            catch {
+              if ($p.HasExited) { Write-Host 'partydrop exited early'; break }
+              Start-Sleep -Seconds 2
+            }
           }
           Get-Content out.log, err.log -ErrorAction SilentlyContinue
           if (-not $page) { throw 'copyparty never answered' }
