@@ -1,5 +1,17 @@
 # Changes
 
+2026.12.08 - 1.1.0, random username
+
+* The login is now `admin_` plus six random lowercase letters or digits, generated every launch alongside the password, matching the last version of Launch-Cpp.ps1
+* Both come from a cryptographic RNG with no bias toward any character (the old script used Get-Random for the username)
+* `@USERNAME@` placeholder added to `copyparty.conf.in`, used for the account and for the root volume's access line
+* The startup box prints the username next to the password
+* Release workflow also attaches `partydrop.sh` and `partydrop.ps1` on their own, next to the zip, so the newest script is always at `releases/latest/download/`
+* Release zip trimmed to the basics: both scripts, README, changes, LICENSE. `copyparty.conf.in` is no longer in it, since both launchers carry the config already
+* README: new "Getting it" section with one-line downloads for each OS
+
+Reasons for changes: 1.0.0 was built from an older copy of Launch-Cpp.ps1 that predates the random username, so it went back to a plain `admin`. With copyparty's `usernames` option on, a login has to match both, so a leaked or guessed password alone gets nowhere.
+
 2026.12.07 - 1.0.0, initial release (rewrite of Launch-Cpp.ps1)
 
 * New POSIX sh launcher, `partydrop.sh`, for Linux and macOS, with the same behavior as the PowerShell one

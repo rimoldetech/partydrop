@@ -47,7 +47,7 @@ $ErrorActionPreference = 'Stop'
 # The progress bar makes Invoke-WebRequest many times slower in 5.1.
 $ProgressPreference = 'SilentlyContinue'
 
-$PdVersion = '1.0.0'
+$PdVersion = '1.1.0'
 $ApiBase = 'https://api.github.com'
 if ($env:PARTYDROP_API_BASE) { $ApiBase = $env:PARTYDROP_API_BASE }
 
@@ -112,6 +112,7 @@ $script:Utf8NoBom = New-Object System.Text.UTF8Encoding $false
 
 $script:CfProcess = $null
 $script:TunnelUrl = ''
+$script:AdminUser = ''
 $script:AdminSecret = ''
 $script:Bind = '::'
 $script:ExitCode = 0
@@ -391,12 +392,12 @@ $script:ConfTemplate = @'
   xff-hdr: cf-connecting-ip
 
 [accounts]
-  admin: @PASSWORD@
+  @USERNAME@: @PASSWORD@
 
 [/]
   ..
   accs:
-    A: admin
+    A: @USERNAME@
 
 [/cpp]
   .
@@ -424,6 +425,7 @@ function Write-CopypartyConfig {
     $text = ($script:ConfTemplate -replace "`r`n", "`n")
     $text = $text.Replace('@PORT@', [string]$script:PortNumber)
     $text = $text.Replace('@BIND@', $script:Bind)
+    $text = $text.Replace('@USERNAME@', $script:AdminUser)
     $text = $text.Replace('@PASSWORD@', $script:AdminSecret)
     $text = $text.Replace('@SITE_LINE@', $siteLine)
     $text = $text.Replace('@MASK_LINES@', $masks.ToString())
@@ -467,6 +469,9 @@ function Invoke-Main {
         }
     }
 
+    # A random username as well as a random password, so a login attempt has
+    # to guess both.
+    $script:AdminUser = 'admin_' + (Get-RandomString -Length 6 -Chars 'abcdefghijklmnopqrstuvwxyz0123456789')
     $script:AdminSecret = Get-RandomString -Length 20 -Chars 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
     if ($script:LocalOnlyMode) {
         $script:Bind = '127.0.0.1'
@@ -478,7 +483,7 @@ function Invoke-Main {
     Write-Host '==================================================' -ForegroundColor Yellow
     Write-Host "  partydrop $PdVersion (session only)" -ForegroundColor Yellow
     Write-Host "  Sharing: $($script:Root)" -ForegroundColor Yellow
-    Write-Host '  User:    admin' -ForegroundColor Yellow
+    Write-Host "  User:    $($script:AdminUser)" -ForegroundColor Green
     Write-Host "  Pass:    $($script:AdminSecret)" -ForegroundColor Green
     if ($script:TunnelUrl) {
         Write-Host "  URL:     $($script:TunnelUrl)" -ForegroundColor Cyan

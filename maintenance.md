@@ -75,8 +75,10 @@ The Release workflow does the packaging and the notes. You create the release, i
 3. Commit and push.
 4. On GitHub, create and publish the release with a new tag, `v1.2.0` (or `1.2.0`, either works). Leave the title and notes empty, since the workflow overwrites both.
 5. Actions, Release, Run workflow, and give it the tag.
-6. Check the release: it should be titled `partydrop 1.2.0`, have the `changes.md` entry as its notes with a "Full changelog" link to the previous version, and have `partydrop-1.2.0.zip` attached.
+6. Check the release: it should be titled `partydrop 1.2.0`, have the `changes.md` entry as its notes with a "Full changelog" link to the previous version, and have `partydrop-1.2.0.zip`, `partydrop.sh` and `partydrop.ps1` attached.
 
-The workflow stops before touching anything if the release doesn't exist, if either script's version doesn't match the tag, if `changes.md` has no entry for it, or if the embedded templates have drifted. Running it again on the same tag replaces the zip and the notes, so a fix is just a re-run.
+The workflow stops before touching anything if the release doesn't exist, if either script's version doesn't match the tag, if `changes.md` has no entry for it, or if the embedded templates have drifted. Running it again on the same tag replaces the zip, the scripts and the notes, so a fix is just a re-run.
+
+The loose scripts keep the same names every release, on purpose: `releases/latest/download/partydrop.sh` and `.ps1` always resolve to the newest version, and the README points people there.
 
 Now partydrop is checked against current upstream, linted, and ready for the next couple of months.

@@ -10,7 +10,7 @@
 
 set -eu
 
-PD_VERSION=1.0.0
+PD_VERSION=1.1.0
 PY_SERIES=3.13
 api_base=${PARTYDROP_API_BASE:-https://api.github.com}
 
@@ -604,12 +604,12 @@ cat <<'PARTYDROP_CONF'
   xff-hdr: cf-connecting-ip
 
 [accounts]
-  admin: @PASSWORD@
+  @USERNAME@: @PASSWORD@
 
 [/]
   ..
   accs:
-    A: admin
+    A: @USERNAME@
 
 [/cpp]
   .
@@ -641,6 +641,7 @@ write_config() {
     conf_template | LC_ALL=C sed \
         -e "s|@PORT@|$port|g" \
         -e "s|@BIND@|$bind|g" \
+        -e "s|@USERNAME@|$username|g" \
         -e "s|@PASSWORD@|$password|g" >"$conf_a"
     while IFS= read -r line; do
         case $line in
@@ -687,6 +688,11 @@ if [ "$tunnel" = yes ]; then
     fi
 fi
 
+# A random username as well as a random password, so a login attempt has to
+# guess both.
+user_suffix=$(random_string 6 'a-z0-9')
+[ "${#user_suffix}" -eq 6 ] || die "Could not generate a username."
+username=admin_$user_suffix
 password=$(random_string 20 'A-Za-z0-9')
 [ "${#password}" -eq 20 ] || die "Could not generate a password."
 
@@ -705,7 +711,7 @@ write_config
 printf '\n%s==================================================%s\n' "$c_bold" "$c_off"
 printf '%s  partydrop %s (session only)%s\n' "$c_bold" "$PD_VERSION" "$c_off"
 printf '%s  Sharing: %s%s\n' "$c_bold" "$root" "$c_off"
-printf '%s  User:    admin%s\n' "$c_bold" "$c_off"
+printf '%s  User:    %s%s%s\n' "$c_bold" "$c_ok" "$username" "$c_off"
 printf '%s  Pass:    %s%s%s\n' "$c_bold" "$c_ok" "$password" "$c_off"
 if [ -n "$tunnel_url" ]; then
     printf '%s  URL:     %s%s%s\n' "$c_bold" "$c_info" "$tunnel_url" "$c_off"

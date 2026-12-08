@@ -19,12 +19,12 @@
   xff-hdr: cf-connecting-ip
 
 [accounts]
-  admin: @PASSWORD@
+  @USERNAME@: @PASSWORD@
 
 [/]
   ..
   accs:
-    A: admin
+    A: @USERNAME@
 
 [/cpp]
   .

@@ -1,5 +1,6 @@
 # Fills in an existing GitHub release: checks the versions match the tag,
-# zips the scripts and docs, and writes the release notes from changes.md.
+# zips the scripts and docs, attaches both scripts on their own as well, and
+# writes the release notes from changes.md.
 #
 # Flow: bump the versions and add a changes.md entry, push, create and publish
 # the release and tag on GitHub, then run this workflow with that tag.
@@ -58,7 +59,9 @@ jobs:
         run: |
           dir=partydrop-$VERSION
           mkdir "$dir"
-          cp README.md changes.md LICENSE partydrop.sh partydrop.ps1 copyparty.conf.in "$dir/"
+          # Just the basics. copyparty.conf.in is left out: both launchers
+          # already carry it, and it only matters when editing the scripts.
+          cp README.md changes.md LICENSE partydrop.sh partydrop.ps1 "$dir/"
           chmod 755 "$dir/partydrop.sh"
           zip -r -X "$dir.zip" "$dir"
           unzip -l "$dir.zip"
@@ -91,4 +94,6 @@ jobs:
       - name: Update the release
         run: |
           gh release edit "$TAG" --title "partydrop $VERSION" --notes-file notes.md
-          gh release upload "$TAG" "$ZIP" --clobber
+          # The loose scripts keep fixed names, so
+          # releases/latest/download/partydrop.sh always points at the newest one.
+          gh release upload "$TAG" "$ZIP" partydrop.sh partydrop.ps1 --clobber

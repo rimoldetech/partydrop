@@ -6,19 +6,19 @@ Drop the script in a folder, run it, move your files, hit Ctrl+C. That's the who
 
 ## Not for permanent deployments
 
-partydrop is a launch-it-when-you-need-it tool. Every launch makes a new admin password, the tunnel URL changes every time, and nothing about it is built to run unattended for weeks. If you want an always-on file server, install copyparty properly using [its own docs](https://github.com/9001/copyparty#quickstart) and put it behind a real reverse proxy.
+partydrop is a launch-it-when-you-need-it tool. Every launch makes a new login, the tunnel URL changes every time, and nothing about it is built to run unattended for weeks. If you want an always-on file server, install copyparty properly using [its own docs](https://github.com/9001/copyparty#quickstart) and put it behind a real reverse proxy.
 
 ## What it does
 
 - Downloads copyparty and cloudflared into a `cpp/` folder next to the script, checks for new releases on every launch, and verifies each download against the SHA256 GitHub publishes for it.
-- Generates a fresh 20-character password for the `admin` account each launch.
-- Shares the script's folder (and everything under it) with that account. The `cpp/` folder and the launcher scripts themselves are hidden from the web UI.
+- Generates a fresh login every launch: a username of `admin_` plus six random lowercase letters or digits, and a 20-character password. copyparty's `usernames` option is on, so a login has to match both.
+- Shares the script's folder (and everything under it) with that login. The `cpp/` folder and the launcher scripts themselves are hidden from the web UI.
 - Optionally starts a Cloudflare quick tunnel, so people outside your network get a `https://something.trycloudflare.com` link. No Cloudflare account needed.
 - Keeps everything copyparty, cloudflared, Python and pip write inside `cpp/`. Nothing lands in your AppData, `~/.config`, `~/Library` or temp folders.
 
 ## WARNING
 
-Whoever has the password can read, upload, move and delete anything in the shared folder. With the tunnel on, the login page is on the public internet.
+Whoever has the login can read, upload, move and delete anything in the shared folder. With the tunnel on, the login page is on the public internet.
 
 DON'T RUN IT FROM YOUR HOME FOLDER, YOUR DESKTOP, OR ANY FOLDER YOU WOULDN'T HAND TO A STRANGER. Make a dedicated folder for the transfer and put the script in there.
 
@@ -41,6 +41,17 @@ Both:
 
 - Internet access to GitHub on the first run. After that, `-o` / `-Offline` runs with what's already downloaded.
 
+## Getting it
+
+Every release has `partydrop.ps1` and `partydrop.sh` attached on their own, plus a `partydrop-<version>.zip` with both scripts, the README, the changelog and the license. Grab the script for your system; that's all partydrop needs. The zip is for reading, and don't run partydrop from inside its folder, since it would share the docs along with your files.
+
+The newest script is always at the same address:
+
+- Linux and macOS: `curl -LO https://github.com/rimoldetech/partydrop/releases/latest/download/partydrop.sh` (or `wget` the same URL)
+- Windows: `Invoke-WebRequest https://github.com/rimoldetech/partydrop/releases/latest/download/partydrop.ps1 -OutFile partydrop.ps1`
+
+Run those from inside the folder you're going to share, and the script lands where it needs to be.
+
 ## Windows
 
 1. Make a folder for the transfer, like `C:\Transfer`.
@@ -49,8 +60,8 @@ Both:
 4. Run `powershell -ExecutionPolicy Bypass -File .\partydrop.ps1`, since Windows blocks downloaded scripts by default.
     - Or run `Unblock-File .\partydrop.ps1` once, and from then on just `.\partydrop.ps1`.
 5. Answer `y` or `n` when it asks about the Cloudflare tunnel.
-6. Copy the password from the box it prints.
-7. Open the address copyparty prints (or the tunnel URL) and log in as `admin` with that password.
+6. Copy the username and password from the box it prints.
+7. Open the address copyparty prints (or the tunnel URL) and log in with them.
 
 ## Linux and macOS
 
@@ -59,8 +70,8 @@ Both:
 3. `cd ~/transfer`
 4. Run `sh partydrop.sh`. No `chmod +x` needed when you call it through `sh`.
 5. Answer `y` or `n` when it asks about the Cloudflare tunnel.
-6. Copy the password from the box it prints.
-7. Open the address copyparty prints (or the tunnel URL) and log in as `admin` with that password.
+6. Copy the username and password from the box it prints.
+7. Open the address copyparty prints (or the tunnel URL) and log in with them.
 
 The first run takes a minute: it downloads copyparty, sets up a Python environment in `cpp/venv`, and installs Pillow and mutagen into it for thumbnails and media tags. Later runs start in a couple of seconds.
 
@@ -85,7 +96,7 @@ On the LAN, copyparty prints every address it's listening on when it starts, som
 
 With the tunnel, use the `https://...trycloudflare.com` URL from the box. It's different every launch.
 
-Either way, log in with `admin` and the password from the box.
+Either way, log in with the username and password from the box.
 
 ## What's in cpp/
 
@@ -94,7 +105,7 @@ Either way, log in with `admin` and the password from the box.
 | `copyparty.exe` / `copyparty-sfx.py` | copyparty |
 | `cloudflared.exe` / `cloudflared` | cloudflared, only if you used the tunnel |
 | `versions.txt` | Release tags of what's downloaded, so unchanged ones aren't downloaded again |
-| `copyparty.conf` | The config, rewritten every launch with the new password |
+| `copyparty.conf` | The config, rewritten every launch with the new login |
 | `state/` | copyparty's own state: salts, certificate, and the like |
 | `tmp/` | Temp files, including copyparty's unpacked runtime |
 | `python/` | Standalone Python, only if your system didn't have a usable one |
@@ -105,7 +116,7 @@ Either way, log in with `admin` and the password from the box.
 
 Deleting `cpp/` resets everything. The next launch downloads it all again.
 
-The password stays in `cpp/copyparty.conf` after you stop partydrop. It's overwritten on the next launch.
+The username and password stay in `cpp/copyparty.conf` after you stop partydrop. They're overwritten on the next launch.
 
 ## Upgrading from Launch-Cpp.ps1
 
