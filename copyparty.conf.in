@@ -1,0 +1,32 @@
+[global]
+  p: @PORT@
+  i: @BIND@
+  crt-dir: ./crt
+  dbpath: ./db
+  hist: ./hist
+  ses-db: ./ses.db
+  shr-db: ./shares.db
+
+  name: partydrop
+  shr: shr
+  gsel
+  ui-filesz: 4
+  snap-drop: 10080
+  usernames
+  @SITE_LINE@
+
+  rproxy: -1
+  xff-hdr: cf-connecting-ip
+
+[accounts]
+  admin: @PASSWORD@
+
+[/]
+  ..
+  accs:
+    A: admin
+
+[/cpp]
+  .
+
+@MASK_LINES@

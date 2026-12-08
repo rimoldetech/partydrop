@@ -1,0 +1,86 @@
+# Starts partydrop for real on each OS (no tunnel), checks that copyparty
+# serves the share under the partydrop name, and checks that copyparty kept
+# its state inside cpp/. Downloads the latest copyparty on every run.
+name: Smoke test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unix:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PARTYDROP_GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Start partydrop and fetch the front page
+        run: |
+          sh ./partydrop.sh -T </dev/null >out.log 2>&1 &
+          ok=0
+          for i in $(seq 1 90); do
+            if curl -sf -A Mozilla -o page.html http://127.0.0.1:3923/; then ok=1; break; fi
+            sleep 2
+          done
+          cat out.log
+          [ "$ok" = 1 ] || { echo "copyparty never answered"; exit 1; }
+          grep -q 'copyparty @ partydrop' page.html
+          pkill -INT -f copyparty-sfx.py || true
+          wait || true
+
+      - name: State stayed inside cpp/
+        run: |
+          test -f cpp/state/copyparty/cert.pem
+          test -f cpp/versions.txt && cat cpp/versions.txt
+          for d in "$HOME/.config/copyparty" "$HOME/Library/Preferences/copyparty"; do
+            if [ -e "$d" ]; then echo "copyparty wrote to $d"; exit 1; fi
+          done
+          if ls -d "${TMPDIR:-/tmp}"/pe-copyparty* 2>/dev/null; then echo "sfx unpacked outside cpp/"; exit 1; fi
+
+  windows:
+    name: windows-latest (${{ matrix.shell }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    runs-on: windows-latest
+    env:
+      PARTYDROP_GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Start partydrop and fetch the front page
+        shell: pwsh
+        run: |
+          $exe = '${{ matrix.shell }}'
+          $p = Start-Process $exe -PassThru -RedirectStandardOutput out.log -RedirectStandardError err.log `
+            -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '.\partydrop.ps1', '-NoTunnel'
+          $page = $null
+          for ($i = 0; $i -lt 90; $i++) {
+            try { $page = Invoke-WebRequest -UseBasicParsing -UserAgent Mozilla -Uri http://127.0.0.1:3923/; break }
+            catch { Start-Sleep -Seconds 2 }
+          }
+          Get-Content out.log, err.log -ErrorAction SilentlyContinue
+          if (-not $page) { throw 'copyparty never answered' }
+          if ($page.Content -notmatch 'copyparty @ partydrop') { throw 'wrong page' }
+          Get-Process copyparty -ErrorAction SilentlyContinue | Stop-Process -Force
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+
+      - name: State stayed inside cpp\
+        shell: pwsh
+        run: |
+          if (-not (Test-Path cpp\state\copyparty\cert.pem)) { throw 'no state in cpp\state' }
+          Get-Content cpp\versions.txt
+          if (Test-Path "$env:APPDATA\copyparty") { throw 'copyparty wrote to %APPDATA%' }
+          if (Get-ChildItem $env:TEMP -Filter '_MEI*' -ErrorAction SilentlyContinue) { throw 'PyInstaller unpacked into %TEMP%' }

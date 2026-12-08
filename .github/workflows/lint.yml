@@ -1,0 +1,52 @@
+name: Lint
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sh:
+    name: POSIX sh
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install shellcheck and checkbashisms
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends shellcheck devscripts
+
+      - name: shellcheck
+        run: shellcheck -s sh partydrop.sh tools/check-template.sh
+
+      - name: checkbashisms
+        run: checkbashisms partydrop.sh tools/check-template.sh
+
+      - name: Embedded config templates match copyparty.conf.in
+        run: sh tools/check-template.sh
+
+  powershell:
+    name: PowerShell
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          $results = Invoke-ScriptAnalyzer -Path ./partydrop.ps1 -Severity Warning, Error
+          $results | Format-Table -AutoSize -Wrap
+          if ($results) { exit 1 }
+
+      - name: Parses and runs -Help under Windows PowerShell 5.1
+        shell: powershell
+        run: .\partydrop.ps1 -Help
+
+      - name: Parses and runs -Help under PowerShell 7
+        shell: pwsh
+        run: ./partydrop.ps1 -Help

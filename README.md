@@ -1,0 +1,141 @@
+# partydrop
+
+partydrop shares the folder it sits in using [copyparty](https://github.com/9001/copyparty), over your LAN and optionally over the internet through a Cloudflare quick tunnel, for when you need to move some files between machines or people right now.
+
+Drop the script in a folder, run it, move your files, hit Ctrl+C. That's the whole lifecycle.
+
+## Not for permanent deployments
+
+partydrop is a launch-it-when-you-need-it tool. Every launch makes a new admin password, the tunnel URL changes every time, and nothing about it is built to run unattended for weeks. If you want an always-on file server, install copyparty properly using [its own docs](https://github.com/9001/copyparty#quickstart) and put it behind a real reverse proxy.
+
+## What it does
+
+- Downloads copyparty and cloudflared into a `cpp/` folder next to the script, checks for new releases on every launch, and verifies each download against the SHA256 GitHub publishes for it.
+- Generates a fresh 20-character password for the `admin` account each launch.
+- Shares the script's folder (and everything under it) with that account. The `cpp/` folder and the launcher scripts themselves are hidden from the web UI.
+- Optionally starts a Cloudflare quick tunnel, so people outside your network get a `https://something.trycloudflare.com` link. No Cloudflare account needed.
+- Keeps everything copyparty, cloudflared, Python and pip write inside `cpp/`. Nothing lands in your AppData, `~/.config`, `~/Library` or temp folders.
+
+## WARNING
+
+Whoever has the password can read, upload, move and delete anything in the shared folder. With the tunnel on, the login page is on the public internet.
+
+DON'T RUN IT FROM YOUR HOME FOLDER, YOUR DESKTOP, OR ANY FOLDER YOU WOULDN'T HAND TO A STRANGER. Make a dedicated folder for the transfer and put the script in there.
+
+## Prerequisites
+
+Windows:
+
+- Windows 10 or 11, 64-bit (ARM64 works through x64 emulation)
+- Windows PowerShell 5.1, which ships with Windows, or PowerShell 7
+
+Linux and macOS:
+
+- Any POSIX `sh`. Bash, dash, zsh-as-sh and BusyBox all work.
+- `curl` or `wget`
+- `sha256sum`, `shasum` or `openssl` (macOS has `shasum` and `openssl` already)
+- `tar` and `gzip`
+- Python 3.10 or newer is used if you have it. If you don't, partydrop downloads a standalone Python into `cpp/python`, so this one is optional.
+
+Both:
+
+- Internet access to GitHub on the first run. After that, `-o` / `-Offline` runs with what's already downloaded.
+
+## Windows
+
+1. Make a folder for the transfer, like `C:\Transfer`.
+2. Put `partydrop.ps1` in it.
+3. Open PowerShell in that folder (right-click inside it in Explorer, "Open in Terminal", or whichever way you prefer).
+4. Run `powershell -ExecutionPolicy Bypass -File .\partydrop.ps1`, since Windows blocks downloaded scripts by default.
+    - Or run `Unblock-File .\partydrop.ps1` once, and from then on just `.\partydrop.ps1`.
+5. Answer `y` or `n` when it asks about the Cloudflare tunnel.
+6. Copy the password from the box it prints.
+7. Open the address copyparty prints (or the tunnel URL) and log in as `admin` with that password.
+
+## Linux and macOS
+
+1. Make a folder for the transfer: `mkdir ~/transfer` (or wherever you like, just not your home folder itself).
+2. Put `partydrop.sh` in it.
+3. `cd ~/transfer`
+4. Run `sh partydrop.sh`. No `chmod +x` needed when you call it through `sh`.
+5. Answer `y` or `n` when it asks about the Cloudflare tunnel.
+6. Copy the password from the box it prints.
+7. Open the address copyparty prints (or the tunnel URL) and log in as `admin` with that password.
+
+The first run takes a minute: it downloads copyparty, sets up a Python environment in `cpp/venv`, and installs Pillow and mutagen into it for thumbnails and media tags. Later runs start in a couple of seconds.
+
+## Flags
+
+| sh | PowerShell | What it does |
+| --- | --- | --- |
+| `-t` | `-Tunnel` | Start the tunnel without asking |
+| `-T` | `-NoTunnel` | Skip the tunnel without asking |
+| `-l` | `-LocalOnly` | Listen on `127.0.0.1` (and `::1`) only. Nothing on the LAN can connect. |
+| `-p PORT` | `-Port PORT` | Listen port, default 3923 |
+| `-o` | `-Offline` | Skip the update checks and use what's already in `cpp/` |
+| `-h` | `-Help` | Show usage |
+
+`-l` and `-t` work together: the tunnel still reaches copyparty through localhost, but your LAN can't.
+
+If there's no terminal to ask on (cron, a pipe, a scheduled task) and you didn't pass a tunnel flag, partydrop skips the tunnel.
+
+## Connecting
+
+On the LAN, copyparty prints every address it's listening on when it starts, something like `http://192.168.1.50:3923/`. Yours depends on your network, so use whichever line says "external" or matches your subnet.
+
+With the tunnel, use the `https://...trycloudflare.com` URL from the box. It's different every launch.
+
+Either way, log in with `admin` and the password from the box.
+
+## What's in cpp/
+
+| Path | What it is |
+| --- | --- |
+| `copyparty.exe` / `copyparty-sfx.py` | copyparty |
+| `cloudflared.exe` / `cloudflared` | cloudflared, only if you used the tunnel |
+| `versions.txt` | Release tags of what's downloaded, so unchanged ones aren't downloaded again |
+| `copyparty.conf` | The config, rewritten every launch with the new password |
+| `state/` | copyparty's own state: salts, certificate, and the like |
+| `tmp/` | Temp files, including copyparty's unpacked runtime |
+| `python/` | Standalone Python, only if your system didn't have a usable one |
+| `venv/` | Python environment with Pillow and mutagen (Linux and macOS) |
+| `pip-cache/` | pip's download cache |
+| `cf.log` | cloudflared output from the last tunnel attempt |
+| `crt/`, `db/`, `hist/`, `ses.db`, `shares.db` | copyparty databases, thumbnails and sessions |
+
+Deleting `cpp/` resets everything. The next launch downloads it all again.
+
+The password stays in `cpp/copyparty.conf` after you stop partydrop. It's overwritten on the next launch.
+
+## Upgrading from Launch-Cpp.ps1
+
+1. Delete `Launch-Cpp.ps1`, since partydrop doesn't hide it from the web UI.
+2. Delete `cpp\APPDATA`, since partydrop keeps that state in `cpp\state` now.
+3. Put `partydrop.ps1` where the old script was and run it.
+
+The first launch downloads copyparty again, because the old script never recorded which version it had.
+
+## Environment variables
+
+| Variable | What it does |
+| --- | --- |
+| `PARTYDROP_GITHUB_TOKEN` | A GitHub token for the release checks. Unauthenticated API calls are limited to 60 an hour per IP, which shared IPs and CI runners can hit. Only ever sent to `api.github.com`. |
+| `PARTYDROP_API_BASE` | Points the release checks somewhere other than `https://api.github.com`. Only useful for testing; see `maintenance.md`. |
+
+## Troubleshooting
+
+"Could not check ... for updates (offline or rate-limited)": partydrop keeps going with what it already has. If you hit the GitHub rate limit, wait an hour or set `PARTYDROP_GITHUB_TOKEN`.
+
+"cannot create a venv (Debian and Ubuntu need python3-venv for that)": partydrop downloads a standalone Python and carries on. If you'd rather use the system one, install `python3-venv` (or whichever package your distro uses), delete `cpp/venv` and `cpp/python`, and run it again.
+
+The tunnel fails twice: the last lines of `cpp/cf.log` are printed. Quick tunnels are a free Cloudflare service and sometimes just say no; wait a minute and try again, or answer `y` to run without the tunnel.
+
+`-l` on a machine with IPv6 turned off: partydrop only binds `::1` when it can, so this works with `127.0.0.1` alone.
+
+Moved the folder, or upgraded your system Python: the venv notices it's broken and rebuilds itself on the next launch.
+
+## License
+
+MIT. See `LICENSE`. copyparty and cloudflared are downloaded from their own releases and keep their own licenses.
+
+Now partydrop is running, serving its folder on your LAN (and through the tunnel if you asked for one), with everything it touched sitting in `cpp/`. Ctrl+C when you're done.

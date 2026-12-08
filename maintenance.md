@@ -1,0 +1,73 @@
+# Maintenance
+
+A checklist for keeping partydrop working, meant to be run every couple of months. partydrop always pulls the latest copyparty and cloudflared, so most breakage comes from upstream changing a name, a flag or a log line. Each check below says what to look at and what to change if it moved.
+
+## Prerequisites
+
+- A Linux or macOS shell with `shellcheck`, `checkbashisms` (from `devscripts`) and Python 3
+- A Windows machine or VM, for the PowerShell side
+- The repo checked out
+
+## The checklist
+
+1. Run the Lint and Smoke test workflows from the Actions tab (both have a manual "Run workflow" button). Smoke test downloads the real latest copyparty on all three OSes, so a green run already covers most of the list below.
+    - If it's red, the log says which step. Start there.
+
+2. Check copyparty's config options still exist. Every option in `copyparty.conf.in` has to still be accepted: `p`, `i`, `crt-dir`, `dbpath`, `hist`, `ses-db`, `shr-db`, `name`, `shr`, `gsel`, `ui-filesz`, `snap-drop`, `usernames`, `site`, `rproxy`, `xff-hdr`.
+    - Run `python3 cpp/copyparty-sfx.py --help | grep -e '--snap-drop'` (and so on) against a fresh download, or skim the release notes since the last check for "renamed" and "removed".
+    - If one changed, edit `copyparty.conf.in`, copy the change into the embedded templates in both launchers, and run `sh tools/check-template.sh`.
+
+3. Check copyparty still honors `XDG_CONFIG_HOME` first on every OS, since that's what keeps its state in `cpp/state`.
+    - In the copyparty repo: `grep -n 'XDG_CONFIG_HOME' copyparty/__main__.py`. The check should still come before the `win32` and `darwin` branches.
+    - The smoke test's "State stayed inside cpp" step catches this too.
+
+4. Check copyparty's release assets are still named `copyparty.exe` and `copyparty-sfx.py`, and that the API still lists a `digest` for them:
+    - `curl -s https://api.github.com/repos/9001/copyparty/releases/latest | grep -e '"name"' -e '"digest"'`
+
+5. Check cloudflared:
+    - Asset names: `cloudflared-windows-amd64.exe`, `cloudflared-linux-amd64`, `-arm64`, `-armhf`, `-arm`, `-386`, `cloudflared-darwin-amd64.tgz`, `-arm64.tgz`. Same `curl` as above, against `cloudflare/cloudflared`.
+    - The quick tunnel still prints its URL as `https://<words>.trycloudflare.com`, and failures still contain `failed to request quick Tunnel`. Run `cloudflared tunnel --url http://localhost:1` by hand and read stderr. Both launchers match on those strings.
+    - `--no-autoupdate` and `--config` still exist: `cloudflared tunnel --help`.
+
+6. Check python-build-standalone:
+    - Asset names still look like `cpython-3.13.<patch>+<tag>-<triple>-install_only_stripped.tar.gz`.
+    - Whether to move `PY_SERIES` in `partydrop.sh` to a newer Python. I'd move it once the next minor version has been out for about a year.
+    - Pillow's minimum Python. If Pillow drops 3.10, raise the `(3, 10)` floor in `py_usable` to match, since an older Python would otherwise get an old Pillow.
+
+7. Check `actions/checkout` in both workflows is still on the current major version.
+
+8. Update the version: bump `PD_VERSION` in `partydrop.sh` and `$PdVersion` in `partydrop.ps1` (keep them the same), and add an entry to `changes.md`.
+
+## Forcing a refresh
+
+partydrop never updates the standalone Python on its own; it only replaces it when the venv breaks. To force a fresh one:
+
+1. Delete `cpp/python` and `cpp/venv`.
+2. Run partydrop. It downloads the current build and rebuilds the venv.
+
+To force copyparty or cloudflared to download again, delete its line from `cpp/versions.txt` (or delete the binary).
+
+## Linting locally
+
+1. `shellcheck -s sh partydrop.sh tools/check-template.sh`
+2. `checkbashisms partydrop.sh tools/check-template.sh`
+3. `sh tools/check-template.sh`, since the config template lives in three places and this is what keeps them identical.
+4. On Windows: `Install-Module PSScriptAnalyzer -Scope CurrentUser`, then `Invoke-ScriptAnalyzer -Path .\partydrop.ps1 -Severity Warning, Error`.
+
+All four should come back clean. The Lint workflow runs the same thing on every push.
+
+## Testing without GitHub
+
+`PARTYDROP_API_BASE` points the release checks at any server that answers `/repos/<owner>/<repo>/releases/latest` with GitHub-shaped JSON. Downloads come from each asset's `browser_download_url`, so that server can hand out its own files too. That makes it easy to test the update, digest-mismatch and offline paths:
+
+1. Make a folder with `repos/9001/copyparty/releases/latest` (a JSON file) and the files it points to.
+2. Serve it: `python3 -m http.server 8765 --bind 127.0.0.1`
+3. Run `PARTYDROP_API_BASE=http://127.0.0.1:8765 sh partydrop.sh -T`
+
+Change the `tag_name` to test an update, or the `digest` to test a mismatch.
+
+## Releasing
+
+There's nothing to build; the scripts are the release. Create the release and tag on GitHub, attach nothing, and paste the `changes.md` entry into the notes.
+
+Now partydrop is checked against current upstream, linted, and ready for the next couple of months.

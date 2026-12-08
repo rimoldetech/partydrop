@@ -1,0 +1,703 @@
+#!/bin/sh
+# partydrop.sh: share this folder with copyparty, over the LAN and
+# optionally through a Cloudflare quick tunnel. Linux and macOS.
+#
+# https://github.com/rimoldetech/partydrop
+# SPDX-License-Identifier: MIT
+#
+# Everything partydrop downloads or writes lives in cpp/ next to this script.
+# Not meant for permanent deployments: start it, move files, stop it.
+
+set -eu
+
+PD_VERSION=1.0.0
+PY_SERIES=3.13
+api_base=${PARTYDROP_API_BASE:-https://api.github.com}
+
+port=3923
+tunnel=ask
+local_only=0
+offline=0
+
+usage() {
+    printf '%s\n' \
+        "partydrop $PD_VERSION" \
+        "" \
+        "Usage: partydrop.sh [-t | -T] [-l] [-p PORT] [-o] [-h]" \
+        "" \
+        "Shares the folder this script sits in with copyparty, over the LAN and" \
+        "optionally through a Cloudflare quick tunnel." \
+        "" \
+        "  -t        start the tunnel without asking" \
+        "  -T        skip the tunnel without asking" \
+        "  -l        local only: listen on 127.0.0.1 and ::1, no LAN access" \
+        "  -p PORT   port to listen on (default 3923)" \
+        "  -o        offline: skip update checks, use what is already in cpp/" \
+        "  -h        show this help"
+}
+
+if [ -t 1 ]; then
+    c_info=$(printf '\033[36m')
+    c_ok=$(printf '\033[32m')
+    c_bold=$(printf '\033[33m')
+    c_off=$(printf '\033[0m')
+else
+    c_info="" c_ok="" c_bold="" c_off=""
+fi
+if [ -t 2 ]; then
+    c_warn=$(printf '\033[33m')
+    c_err=$(printf '\033[31m')
+    c_eoff=$(printf '\033[0m')
+else
+    c_warn="" c_err="" c_eoff=""
+fi
+
+info() { printf '%s%s%s\n' "$c_info" "$*" "$c_off"; }
+warn() { printf '%sWarning: %s%s\n' "$c_warn" "$*" "$c_eoff" >&2; }
+die() {
+    printf '%sError: %s%s\n' "$c_err" "$*" "$c_eoff" >&2
+    exit 1
+}
+
+# --------------------------------------------------------------------------
+# Flags
+# --------------------------------------------------------------------------
+seen_t=0
+seen_T=0
+while getopts tTlp:oh opt; do
+    case $opt in
+        t) seen_t=1 ;;
+        T) seen_T=1 ;;
+        l) local_only=1 ;;
+        p) port=$OPTARG ;;
+        o) offline=1 ;;
+        h) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+shift $((OPTIND - 1))
+[ "$#" -eq 0 ] || die "Unexpected argument: $1 (see -h)"
+[ "$seen_t$seen_T" != 11 ] || die "-t and -T cannot be used together."
+if [ "$seen_t" -eq 1 ]; then tunnel=yes; fi
+if [ "$seen_T" -eq 1 ]; then tunnel=no; fi
+case $port in
+    '' | *[!0-9]*) die "Port must be a number: $port" ;;
+esac
+[ "$port" -ge 1 ] && [ "$port" -le 65535 ] || die "Port must be between 1 and 65535: $port"
+
+os=$(uname -s)
+arch=$(uname -m)
+case $os in
+    Linux | Darwin) ;;
+    *) die "partydrop.sh supports Linux and macOS. On Windows, use partydrop.ps1." ;;
+esac
+
+# --------------------------------------------------------------------------
+# Required commands
+# --------------------------------------------------------------------------
+missing=""
+for c in uname mktemp sed tr dd tar gzip chmod mv rm mkdir sleep cat tail dirname basename; do
+    command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
+done
+if command -v curl >/dev/null 2>&1; then
+    fetcher=curl
+elif command -v wget >/dev/null 2>&1; then
+    fetcher=wget
+else
+    fetcher=""
+    missing="$missing curl-or-wget"
+fi
+if command -v sha256sum >/dev/null 2>&1; then
+    hasher=sha256sum
+elif command -v shasum >/dev/null 2>&1; then
+    hasher=shasum
+elif command -v openssl >/dev/null 2>&1; then
+    hasher=openssl
+else
+    hasher=""
+    missing="$missing sha256sum-or-shasum-or-openssl"
+fi
+[ -z "$missing" ] || die "Missing required commands:$missing"
+
+# --------------------------------------------------------------------------
+# Paths and containment
+# --------------------------------------------------------------------------
+root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || die "Cannot find the script folder."
+self_name=$(basename -- "$0")
+cpp=$root/cpp
+vfile=$cpp/versions.txt
+cp_bin=$cpp/copyparty-sfx.py
+cf_bin=$cpp/cloudflared
+cf_log=$cpp/cf.log
+
+mkdir -p -- "$cpp/state" "$cpp/tmp" "$cpp/pip-cache" || die "Cannot create $cpp"
+
+# Every path copyparty, Python and pip would write to outside cpp/.
+XDG_CONFIG_HOME=$cpp/state
+TMPDIR=$cpp/tmp
+PIP_CACHE_DIR=$cpp/pip-cache
+PIP_DISABLE_PIP_VERSION_CHECK=1
+PYTHONNOUSERSITE=1
+export XDG_CONFIG_HOME TMPDIR PIP_CACHE_DIR PIP_DISABLE_PIP_VERSION_CHECK PYTHONNOUSERSITE
+
+cf_pid=""
+tunnel_url=""
+
+stop_tunnel() {
+    if [ -n "$cf_pid" ]; then
+        kill "$cf_pid" 2>/dev/null || :
+        wait "$cf_pid" 2>/dev/null || :
+        cf_pid=""
+    fi
+}
+
+# shellcheck disable=SC2329 # called from the EXIT trap
+cleanup() {
+    stop_tunnel
+    # Unquoted on purpose: the glob should expand to our own temp files.
+    rm -f -- "$cpp"/tmp/pd-* 2>/dev/null || :
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# --------------------------------------------------------------------------
+# Helpers
+# --------------------------------------------------------------------------
+fetch() { # url dest
+    case $fetcher in
+        curl) curl -fsSL --connect-timeout 15 --retry 2 -o "$2" "$1" ;;
+        wget) wget -q -T 15 -O "$2" "$1" ;;
+    esac
+}
+
+# GitHub API calls. PARTYDROP_GITHUB_TOKEN, when set, raises the API rate
+# limit (CI runners share IPs). It is only ever sent to api.github.com.
+fetch_api() { # url dest
+    if [ -n "${PARTYDROP_GITHUB_TOKEN:-}" ] && [ "$api_base" = https://api.github.com ]; then
+        case $fetcher in
+            curl) curl -fsSL --connect-timeout 15 --retry 2 \
+                -H "Authorization: Bearer $PARTYDROP_GITHUB_TOKEN" -o "$2" "$1" ;;
+            wget) wget -q -T 15 --header "Authorization: Bearer $PARTYDROP_GITHUB_TOKEN" -O "$2" "$1" ;;
+        esac
+    else
+        fetch "$1" "$2"
+    fi
+}
+
+sha256_of() { # file -> lowercase hex digest
+    case $hasher in
+        sha256sum) out=$(sha256sum <"$1") ;;
+        shasum) out=$(shasum -a 256 <"$1") ;;
+        openssl)
+            out=$(openssl dgst -sha256 <"$1")
+            out=${out##* }
+            ;;
+    esac
+    printf '%s\n' "${out%% *}" | LC_ALL=C tr 'A-F' 'a-f'
+}
+
+version_get() { # key -> tag, or nothing
+    if [ -f "$vfile" ]; then
+        LC_ALL=C sed -n "s/^$1=//p" "$vfile"
+    fi
+}
+
+version_set() { # key tag
+    vtmp=$(mktemp "$TMPDIR/pd-ver.XXXXXX")
+    if [ -f "$vfile" ]; then
+        LC_ALL=C sed "/^$1=/d" "$vfile" >"$vtmp"
+    fi
+    printf '%s=%s\n' "$1" "$2" >>"$vtmp"
+    mv -f -- "$vtmp" "$vfile"
+}
+
+ask_yes_no() { # prompt -> 0 on yes
+    printf '%s ' "$1"
+    answer=""
+    read -r answer || answer=""
+    case $answer in
+        [Yy] | [Yy][Ee][Ss]) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+unpack_tgz() { # archive destdir
+    rm -rf -- "$2"
+    mkdir -p -- "$2"
+    # tar -z is not POSIX, so gzip does the decompression.
+    (cd -- "$2" && gzip -dc <"$1" | tar -xf -)
+}
+
+# Reads the latest release of GitHub repo $1 and picks the first asset whose
+# name matches the glob $2. Sets rel_tag, rel_asset, rel_url, rel_digest.
+# rel_digest is "-" when GitHub has no digest for the asset.
+gh_release() {
+    rel_tag="" rel_asset="" rel_url="" rel_digest=""
+    json=$(mktemp "$TMPDIR/pd-api.XXXXXX")
+    if ! fetch_api "$api_base/repos/$1/releases/latest" "$json"; then
+        rm -f -- "$json"
+        return 1
+    fi
+    # Split on commas and braces so every key starts a line, whether GitHub
+    # sends the JSON compact or pretty-printed.
+    # shellcheck disable=SC2020 # three characters to three newlines, on purpose
+    LC_ALL=C tr ',{}' '\n\n\n' <"$json" | LC_ALL=C sed -n \
+        -e 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/T \1/p' \
+        -e 's/^[[:space:]]*"name":[[:space:]]*"\([^"]*\)".*/N \1/p' \
+        -e 's/^[[:space:]]*"digest":[[:space:]]*"sha256:\([0-9a-fA-F]*\)".*/D \1/p' \
+        -e 's/^[[:space:]]*"digest":[[:space:]]*null.*/D -/p' \
+        -e 's/^[[:space:]]*"browser_download_url":[[:space:]]*"\([^"]*\)".*/U \1/p' \
+        >"$json.parsed"
+    in_asset=0
+    while IFS=' ' read -r kind val; do
+        case $kind in
+            T)
+                if [ -z "$rel_tag" ]; then rel_tag=$val; fi
+                ;;
+            N)
+                in_asset=0
+                if [ -z "$rel_asset" ]; then
+                    # shellcheck disable=SC2254 # $2 is a glob on purpose
+                    case $val in
+                        *freethreaded*) ;;
+                        $2)
+                            in_asset=1
+                            rel_asset=$val
+                            ;;
+                    esac
+                fi
+                ;;
+            D)
+                if [ "$in_asset" -eq 1 ]; then rel_digest=$val; fi
+                ;;
+            U)
+                if [ "$in_asset" -eq 1 ]; then
+                    rel_url=$val
+                    in_asset=0
+                fi
+                ;;
+        esac
+    done <"$json.parsed"
+    rm -f -- "$json" "$json.parsed"
+    if [ -n "$rel_asset" ] && [ -z "$rel_digest" ]; then rel_digest=-; fi
+    [ -n "$rel_tag" ]
+}
+
+# check_release key repo glob dest
+# 0: dest should be downloaded (rel_* is set). 1: use dest as it is.
+check_release() {
+    current=$(version_get "$1")
+    if [ "$offline" -eq 1 ]; then
+        [ -e "$4" ] || die "-o was given, but $4 is missing. Run once without -o first."
+        return 1
+    fi
+    if ! gh_release "$2" "$3"; then
+        if [ -e "$4" ]; then
+            warn "Could not check $2 for updates (offline or rate-limited). Using ${current:-the existing copy}."
+            return 1
+        fi
+        die "Could not reach the GitHub API for $2, and there is no local copy to fall back on."
+    fi
+    if [ -z "$rel_url" ]; then
+        if [ -e "$4" ]; then
+            warn "No asset matching $3 in $2 $rel_tag. Using ${current:-the existing copy}."
+            return 1
+        fi
+        die "No asset matching $3 in $2 $rel_tag."
+    fi
+    if [ -e "$4" ] && [ "$current" = "$rel_tag" ]; then
+        return 1
+    fi
+    return 0
+}
+
+# download_verified url digest dest
+download_verified() {
+    rm -f -- "$3"
+    if ! fetch "$1" "$3"; then
+        rm -f -- "$3"
+        warn "Download failed: $1"
+        return 1
+    fi
+    if [ "$2" = - ]; then
+        warn "GitHub lists no SHA256 for $(basename -- "$1"). Accepting it unverified."
+        return 0
+    fi
+    got=$(sha256_of "$3")
+    expect=$(printf '%s\n' "$2" | LC_ALL=C tr 'A-F' 'a-f')
+    if [ "$got" != "$expect" ]; then
+        rm -f -- "$3"
+        warn "SHA256 mismatch for $(basename -- "$1"). Expected $expect, got $got."
+        return 1
+    fi
+    return 0
+}
+
+# --------------------------------------------------------------------------
+# Python
+# --------------------------------------------------------------------------
+py_usable() { # interpreter -> 0 if 3.10 or newer
+    "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1
+}
+
+find_python() {
+    base_py=""
+    if [ -x "$cpp/python/bin/python3" ] && py_usable "$cpp/python/bin/python3"; then
+        base_py=$cpp/python/bin/python3
+        return 0
+    fi
+    sys_py=$(command -v python3 2>/dev/null) || return 0
+    if [ "$os" = Darwin ] && [ "$sys_py" = /usr/bin/python3 ] &&
+        ! xcode-select -p >/dev/null 2>&1; then
+        # Without the Command Line Tools this is a stub that pops up an
+        # install dialog, so do not even run it.
+        return 0
+    fi
+    if py_usable "$sys_py"; then
+        base_py=$sys_py
+    fi
+}
+
+python_triple() {
+    triple=""
+    case $os in
+        Linux)
+            libc=gnu
+            for f in /lib/ld-musl-*; do
+                if [ -e "$f" ]; then libc=musl; fi
+                break
+            done
+            case $arch in
+                x86_64 | amd64) triple=x86_64-unknown-linux-$libc ;;
+                aarch64 | arm64) triple=aarch64-unknown-linux-$libc ;;
+                armv7*)
+                    if [ "$libc" = gnu ]; then triple=armv7-unknown-linux-gnueabihf; fi
+                    ;;
+            esac
+            ;;
+        Darwin)
+            case $arch in
+                x86_64) triple=x86_64-apple-darwin ;;
+                arm64 | aarch64) triple=aarch64-apple-darwin ;;
+            esac
+            ;;
+    esac
+}
+
+ensure_standalone_python() {
+    python_triple
+    [ -n "$triple" ] || die "No standalone Python build for $os $arch. Install python3 (3.10 or newer) and run again."
+    [ "$offline" -eq 0 ] || die "No usable Python, and -o stops partydrop from downloading one."
+    gh_release astral-sh/python-build-standalone \
+        "cpython-$PY_SERIES.*-$triple-install_only_stripped.tar.gz" ||
+        die "Could not reach the GitHub API for python-build-standalone."
+    [ -n "$rel_url" ] || die "No Python $PY_SERIES build for $triple in python-build-standalone $rel_tag."
+    info "Downloading standalone Python ($rel_asset)..."
+    py_part=$cpp/tmp/python.tar.gz
+    download_verified "$rel_url" "$rel_digest" "$py_part" || die "Could not download Python."
+    unpack_tgz "$py_part" "$cpp/tmp/python-unpack" || :
+    rm -f -- "$py_part"
+    [ -x "$cpp/tmp/python-unpack/python/bin/python3" ] || die "Unpacking Python failed."
+    rm -rf -- "$cpp/python"
+    mv -- "$cpp/tmp/python-unpack/python" "$cpp/python"
+    rm -rf -- "$cpp/tmp/python-unpack"
+    version_set python "$rel_tag"
+    base_py=$cpp/python/bin/python3
+}
+
+venv_py=$cpp/venv/bin/python3
+
+venv_ok() {
+    [ -x "$venv_py" ] && "$venv_py" -c 'import sys' >/dev/null 2>&1
+}
+
+make_venv() {
+    rm -rf -- "$cpp/venv"
+    if "$base_py" -m venv -- "$cpp/venv" >/dev/null 2>&1 && venv_ok; then
+        return 0
+    fi
+    rm -rf -- "$cpp/venv"
+    return 1
+}
+
+ensure_venv() {
+    need_pkgs=$cp_updated
+    if ! venv_ok; then
+        if [ -d "$cpp/venv" ]; then
+            info "The Python environment in cpp/venv is broken (folder moved or Python upgraded). Rebuilding it."
+        fi
+        if [ -z "$base_py" ]; then ensure_standalone_python; fi
+        info "Creating the Python environment in cpp/venv..."
+        if ! make_venv; then
+            if [ "$base_py" = "$cpp/python/bin/python3" ]; then
+                die "Could not create a venv with the standalone Python."
+            fi
+            warn "$base_py cannot create a venv (Debian and Ubuntu need python3-venv for that). Using a standalone Python instead."
+            ensure_standalone_python
+            make_venv || die "Could not create a venv with the standalone Python."
+        fi
+        need_pkgs=1
+    fi
+    if [ "$need_pkgs" -eq 0 ] && ! "$venv_py" -c 'import PIL, mutagen' >/dev/null 2>&1; then
+        need_pkgs=1
+    fi
+    if [ "$need_pkgs" -eq 1 ]; then
+        if [ "$offline" -eq 1 ]; then
+            warn "Offline, so Pillow and mutagen were not installed. Thumbnails and media tags may be off."
+        else
+            info "Installing Pillow and mutagen into cpp/venv..."
+            if ! "$venv_py" -m pip install --upgrade --quiet Pillow mutagen; then
+                warn "pip failed. copyparty will start without thumbnails and media tags."
+            fi
+        fi
+    fi
+}
+
+# --------------------------------------------------------------------------
+# copyparty and cloudflared
+# --------------------------------------------------------------------------
+ensure_copyparty() {
+    cp_updated=0
+    if check_release copyparty 9001/copyparty copyparty-sfx.py "$cp_bin"; then
+        info "Downloading copyparty $rel_tag..."
+        if download_verified "$rel_url" "$rel_digest" "$cp_bin.part"; then
+            mv -f -- "$cp_bin.part" "$cp_bin"
+            version_set copyparty "$rel_tag"
+            cp_updated=1
+        elif [ -e "$cp_bin" ]; then
+            warn "Keeping the existing copyparty."
+        else
+            die "Could not download copyparty."
+        fi
+    fi
+}
+
+ensure_cloudflared() {
+    cf_asset=""
+    case $os/$arch in
+        Linux/x86_64 | Linux/amd64) cf_asset=cloudflared-linux-amd64 ;;
+        Linux/aarch64 | Linux/arm64) cf_asset=cloudflared-linux-arm64 ;;
+        Linux/armv7*) cf_asset=cloudflared-linux-armhf ;;
+        Linux/armv6*) cf_asset=cloudflared-linux-arm ;;
+        Linux/i?86) cf_asset=cloudflared-linux-386 ;;
+        Darwin/x86_64) cf_asset=cloudflared-darwin-amd64.tgz ;;
+        Darwin/arm64 | Darwin/aarch64) cf_asset=cloudflared-darwin-arm64.tgz ;;
+    esac
+    [ -n "$cf_asset" ] || die "No cloudflared build for $os $arch."
+    if ! check_release cloudflared cloudflare/cloudflared "$cf_asset" "$cf_bin"; then
+        return 0
+    fi
+    info "Downloading cloudflared $rel_tag..."
+    cf_part=$cpp/tmp/cloudflared.download
+    if download_verified "$rel_url" "$rel_digest" "$cf_part"; then
+        case $cf_asset in
+            *.tgz)
+                unpack_tgz "$cf_part" "$cpp/tmp/cloudflared-unpack" || :
+                rm -f -- "$cf_part"
+                [ -f "$cpp/tmp/cloudflared-unpack/cloudflared" ] || die "Unpacking cloudflared failed."
+                mv -f -- "$cpp/tmp/cloudflared-unpack/cloudflared" "$cf_bin.part"
+                rm -rf -- "$cpp/tmp/cloudflared-unpack"
+                ;;
+            *)
+                mv -f -- "$cf_part" "$cf_bin.part"
+                ;;
+        esac
+        chmod 755 "$cf_bin.part"
+        mv -f -- "$cf_bin.part" "$cf_bin"
+        version_set cloudflared "$rel_tag"
+    elif [ -e "$cf_bin" ]; then
+        warn "Keeping the existing cloudflared."
+    else
+        die "Could not download cloudflared."
+    fi
+}
+
+start_tunnel() { # 0 with tunnel_url set, 1 after two failed attempts
+    printf 'no-autoupdate: true\n' >"$cpp/cloudflared.yml"
+    attempt=0
+    while [ "$attempt" -lt 2 ]; do
+        attempt=$((attempt + 1))
+        : >"$cf_log"
+        info "Starting Cloudflare tunnel (attempt $attempt of 2)..."
+        "$cf_bin" tunnel --config "$cpp/cloudflared.yml" --no-autoupdate \
+            --url "http://localhost:$port" >/dev/null 2>"$cf_log" &
+        cf_pid=$!
+        waited=0
+        while [ "$waited" -lt 20 ]; do
+            sleep 1
+            waited=$((waited + 1))
+            tunnel_url=$(LC_ALL=C sed -n 's|.*\(https://[a-z0-9-]*\.trycloudflare\.com\).*|\1|p' "$cf_log" |
+                LC_ALL=C sed -e '/^https:\/\/api\./d' -e q)
+            if [ -n "$tunnel_url" ]; then
+                return 0
+            fi
+            log_text=$(cat -- "$cf_log")
+            case $log_text in
+                *"failed to request quick Tunnel"*)
+                    warn "Cloudflare refused the quick tunnel request."
+                    break
+                    ;;
+            esac
+            if ! kill -0 "$cf_pid" 2>/dev/null; then
+                warn "cloudflared exited early."
+                break
+            fi
+        done
+        stop_tunnel
+        if [ "$attempt" -lt 2 ]; then
+            info "Retrying in 2 seconds..."
+            sleep 2
+        fi
+    done
+    warn "Could not start the Cloudflare tunnel. Last lines of cpp/cf.log:"
+    tail -n 5 -- "$cf_log" >&2 || :
+    return 1
+}
+
+# --------------------------------------------------------------------------
+# Config
+# --------------------------------------------------------------------------
+# The block between the markers must match copyparty.conf.in byte for byte.
+# tools/check-template.sh enforces that.
+conf_template() {
+# >>> copyparty.conf.in
+cat <<'PARTYDROP_CONF'
+[global]
+  p: @PORT@
+  i: @BIND@
+  crt-dir: ./crt
+  dbpath: ./db
+  hist: ./hist
+  ses-db: ./ses.db
+  shr-db: ./shares.db
+
+  name: partydrop
+  shr: shr
+  gsel
+  ui-filesz: 4
+  snap-drop: 10080
+  usernames
+  @SITE_LINE@
+
+  rproxy: -1
+  xff-hdr: cf-connecting-ip
+
+[accounts]
+  admin: @PASSWORD@
+
+[/]
+  ..
+  accs:
+    A: admin
+
+[/cpp]
+  .
+
+@MASK_LINES@
+PARTYDROP_CONF
+# <<< copyparty.conf.in
+}
+
+# One masking volume per launcher next to this script. A volume pointing at a
+# file that does not exist would make copyparty create a folder by that name.
+write_masks() {
+    done_names=" "
+    for f in "$self_name" partydrop.sh partydrop.ps1; do
+        case $done_names in
+            *" $f "*) continue ;;
+        esac
+        if [ -f "$root/$f" ]; then
+            printf '[/%s]\n  ../%s\n\n' "$f" "$f"
+            done_names="$done_names$f "
+        fi
+    done
+}
+
+write_config() {
+    conf_out=$cpp/copyparty.conf
+    conf_a=$(mktemp "$TMPDIR/pd-conf.XXXXXX")
+    conf_b=$(mktemp "$TMPDIR/pd-conf.XXXXXX")
+    conf_template | LC_ALL=C sed \
+        -e "s|@PORT@|$port|g" \
+        -e "s|@BIND@|$bind|g" \
+        -e "s|@PASSWORD@|$password|g" >"$conf_a"
+    while IFS= read -r line; do
+        case $line in
+            *@SITE_LINE@*)
+                indent=${line%%@SITE_LINE@*}
+                if [ -n "$tunnel_url" ]; then
+                    printf '%ssite: %s/\n' "$indent" "$tunnel_url"
+                else
+                    printf '%s# no tunnel\n' "$indent"
+                fi
+                ;;
+            @MASK_LINES@) write_masks ;;
+            *) printf '%s\n' "$line" ;;
+        esac
+    done <"$conf_a" >"$conf_b"
+    rm -f -- "$conf_a"
+    mv -f -- "$conf_b" "$conf_out"
+}
+
+# --------------------------------------------------------------------------
+# Main
+# --------------------------------------------------------------------------
+find_python
+ensure_copyparty
+ensure_venv
+
+if [ "$tunnel" = ask ]; then
+    if [ -t 0 ]; then
+        if ask_yes_no "Launch Cloudflare Tunnel? [y/N]"; then tunnel=yes; else tunnel=no; fi
+    else
+        tunnel=no
+        info "No terminal to ask on, so no tunnel. Use -t to start one."
+    fi
+fi
+
+if [ "$tunnel" = yes ]; then
+    ensure_cloudflared
+    if ! start_tunnel; then
+        if [ -t 0 ] && ask_yes_no "Tunnel failed. Run without it? [y/N]"; then
+            tunnel=no
+        else
+            die "Tunnel failed, stopping."
+        fi
+    fi
+fi
+
+password=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | dd bs=1 count=20 2>/dev/null)
+[ "${#password}" -eq 20 ] || die "Could not generate a password."
+
+if [ "$local_only" -eq 1 ]; then
+    bind=127.0.0.1
+    # copyparty exits if one of its addresses fails to bind, and ::1 fails on
+    # hosts with IPv6 turned off. So only add it when it can be bound.
+    if "$venv_py" -c 'import socket; socket.socket(socket.AF_INET6).bind(("::1", 0))' >/dev/null 2>&1; then
+        bind=127.0.0.1,::1
+    fi
+else
+    bind=::
+fi
+write_config
+
+printf '\n%s==================================================%s\n' "$c_bold" "$c_off"
+printf '%s  partydrop %s (session only)%s\n' "$c_bold" "$PD_VERSION" "$c_off"
+printf '%s  Sharing: %s%s\n' "$c_bold" "$root" "$c_off"
+printf '%s  User:    admin%s\n' "$c_bold" "$c_off"
+printf '%s  Pass:    %s%s%s\n' "$c_bold" "$c_ok" "$password" "$c_off"
+if [ -n "$tunnel_url" ]; then
+    printf '%s  URL:     %s%s%s\n' "$c_bold" "$c_info" "$tunnel_url" "$c_off"
+fi
+if [ "$local_only" -eq 1 ]; then
+    printf '%s  Local only: http://localhost:%s%s\n' "$c_bold" "$port" "$c_off"
+fi
+printf '%s==================================================%s\n\n' "$c_bold" "$c_off"
+
+cd -- "$cpp" || die "Cannot enter $cpp"
+set +e
+"$venv_py" "$cp_bin" -c "$cpp/copyparty.conf"
+rc=$?
+set -e
+exit "$rc"
