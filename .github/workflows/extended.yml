@@ -71,6 +71,8 @@ jobs:
           fi
           stop
           cat tun.log
+          echo "--- cpp/cf.log"
+          cat cpp/cf.log || true
           echo "::endgroup::"
           [ -n "$url" ] || fail "no tunnel URL in the banner"
           [ "$ok" = 1 ] || fail "tunnel URL $url never answered"
@@ -176,6 +178,8 @@ jobs:
           }
           Stop-Pd $p
           Show 'tun.log'
+          Write-Host '--- cpp\cf.log'
+          Get-Content cpp\cf.log -ErrorAction SilentlyContinue
           Write-Host '::endgroup::'
           if (-not $url) { throw 'no tunnel URL in the banner' }
           if (-not $page) { throw "tunnel URL $url never answered" }

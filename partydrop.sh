@@ -139,12 +139,14 @@ cf_log=$cpp/cf.log
 mkdir -p -- "$cpp/state" "$cpp/tmp" "$cpp/pip-cache" || die "Cannot create $cpp"
 
 # Every path copyparty, Python and pip would write to outside cpp/.
+# PRTY_XD: copyparty-sfx.py unpacks to ~/.cache unless told otherwise.
 XDG_CONFIG_HOME=$cpp/state
 TMPDIR=$cpp/tmp
+PRTY_XD=$cpp/tmp
 PIP_CACHE_DIR=$cpp/pip-cache
 PIP_DISABLE_PIP_VERSION_CHECK=1
 PYTHONNOUSERSITE=1
-export XDG_CONFIG_HOME TMPDIR PIP_CACHE_DIR PIP_DISABLE_PIP_VERSION_CHECK PYTHONNOUSERSITE
+export XDG_CONFIG_HOME TMPDIR PRTY_XD PIP_CACHE_DIR PIP_DISABLE_PIP_VERSION_CHECK PYTHONNOUSERSITE
 
 cf_pid=""
 tunnel_url=""

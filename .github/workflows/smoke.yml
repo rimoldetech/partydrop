@@ -50,7 +50,8 @@ jobs:
           for d in "$HOME/.config/copyparty" "$HOME/Library/Preferences/copyparty"; do
             if [ -e "$d" ]; then echo "copyparty wrote to $d"; exit 1; fi
           done
-          if ls -d "${TMPDIR:-/tmp}"/pe-copyparty* 2>/dev/null; then echo "sfx unpacked outside cpp/"; exit 1; fi
+          if ls -d "${TMPDIR:-/tmp}"/pe-copyparty* "$HOME"/.cache/pe-copyparty* 2>/dev/null; then echo "sfx unpacked outside cpp/"; exit 1; fi
+          ls -d cpp/tmp/pe-copyparty*
 
       - name: Advisory stop (copyparty's test feed flags every version)
         timeout-minutes: 5
