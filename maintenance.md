@@ -79,8 +79,21 @@ The Release workflow does the packaging and the notes. You create the release, i
 5. Actions, Release, Run workflow, and give it the tag.
 6. Check the release: it should be titled `partydrop 1.2.0`, have the `changes.md` entry as its notes with a "Full changelog" link to the previous version, and have `partydrop-1.2.0.zip`, `partydrop.sh` and `partydrop.ps1` attached.
 
-The workflow stops before touching anything if the release doesn't exist, if either script's version doesn't match the tag, if `changes.md` has no entry for it, or if the embedded templates have drifted. Running it again on the same tag replaces the zip, the scripts and the notes, so a fix is just a re-run.
+The workflow stops before touching anything if the release doesn't exist, if either script's version doesn't match the tag, if `changes.md` has no entry for it, if the release's pre-release box doesn't match the tag, or if the embedded templates have drifted. Running it again on the same tag replaces the zip, the scripts and the notes, so a fix is just a re-run.
 
-The loose scripts keep the same names every release, on purpose: `releases/latest/download/partydrop.sh` and `.ps1` always resolve to the newest version, and the README points people there.
+The loose scripts keep the same names every release, on purpose: `releases/latest/download/partydrop.sh` and `.ps1` always resolve to the newest final release, and the README points people there. GitHub's "latest" skips pre-releases, so a release candidate never lands there.
+
+### Release candidates
+
+A tag with a suffix, like `v1.2.0-rc1`, is a pre-release of 1.2.0. The scripts and `changes.md` in the repo say 1.2.0 the whole way through. The workflow stamps the full version into the copies of the scripts it attaches to the release, zipped and loose, so a tester's banner and `-h` say `partydrop 1.2.0-rc1`. The repo is never touched, so nothing needs changing between the candidates and the final release.
+
+1. Do steps 1 to 3 above as if for 1.2.0.
+2. Create the release with the tag `v1.2.0-rc1`, and tick "Set as a pre-release".
+3. Run the Release workflow with `v1.2.0-rc1`.
+4. The release comes out titled `partydrop 1.2.0-rc1`, with `partydrop-1.2.0-rc1.zip`, a line at the top saying it's a pre-release, the 1.2.0 entry from `changes.md` as it stands, and a "Full changelog" link to the previous tag (1.1.0 for rc1, rc1 for rc2, and so on).
+
+Fixes between candidates go into the same 1.2.0 entry in `changes.md`: edit it as things change, rather than adding one entry per candidate. The changelog then describes 1.2.0 as it finally shipped. Update the date in its header when the final release goes out.
+
+For the final release, tag `v1.2.0` without the pre-release box. Its "Full changelog" link skips the candidates and compares against 1.1.0, so it shows everything in 1.2.0.
 
 Now partydrop is checked against current upstream, linted, and ready for the next couple of months.

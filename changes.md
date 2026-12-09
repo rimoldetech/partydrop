@@ -9,6 +9,7 @@
 * New flag to keep the last run's login: `-ReuseLogin` / `-r`. Only the username and password carry over; the rest of the config, including the tunnel URL, is still rewritten every launch. Falls back to a new login, with a warning, when there's none to reuse
 * New `cpp/custom.conf` for your own copyparty settings. partydrop creates it once with an explanatory header and examples, never overwrites it, and `copyparty.conf` includes it at the end (`% custom.conf`)
 * The header lives in the repo as `custom.conf.in`, and `tools/check-template.sh` now checks both templates in both launchers
+* Release workflow accepts pre-release tags like `v1.2.0-rc1`: notes come from the 1.2.0 entry, the GitHub release has to be marked as a pre-release, and the attached scripts have the full version stamped in, so their banner says 1.2.0-rc1
 * README: flags table headed by script and OS, with an example for each, and a warning that `-T` means `-Tunnel` in PowerShell
 
 Reasons for changes: copying the login out of the console was a pain, handing the same people a new login every launch got old, and any change made to copyparty.conf was lost on the next launch. Selecting text in the classic Windows console pauses copyparty until the selection ends, and a double-click only grabs part of a tunnel URL.

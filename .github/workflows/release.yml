@@ -2,15 +2,22 @@
 # zips the scripts and docs, attaches both scripts on their own as well, and
 # writes the release notes from changes.md.
 #
-# Flow: bump the versions and add a changes.md entry, push, create and publish
-# the release and tag on GitHub, then run this workflow with that tag.
+# Flow: bump the versions and add or update the changes.md entry, push,
+# create and publish the release and tag on GitHub, then run this workflow
+# with that tag.
+#
+# Tags: v1.2.0 (or 1.2.0) for a release. v1.2.0-rc1 (any -suffix) for a
+# pre-release of 1.2.0: the scripts in the repo still say 1.2.0, the notes
+# come from the 1.2.0 entry in changes.md, and the GitHub release must be
+# marked as a pre-release. The copies attached to the release get the full
+# version stamped in, so their banner says 1.2.0-rc1.
 name: Release
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag to build (for example v1.1.0)
+        description: Existing release tag to build (for example v1.2.0 or v1.2.0-rc1)
         required: true
         type: string
 
@@ -29,48 +36,91 @@ jobs:
           ref: ${{ inputs.tag }}
           fetch-depth: 0
 
-      - name: Release exists
+      - name: Tag format
         run: |
-          if ! gh release view "$TAG" --json tagName >/dev/null; then
+          full=${TAG#v}
+          if ! printf '%s\n' "$full" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "::error::$TAG is not a version tag. Use v1.2.0, or v1.2.0-rc1 for a pre-release."
+            exit 1
+          fi
+          base=${full%%-*}
+          prerelease=false
+          [ "$full" = "$base" ] || prerelease=true
+          echo "tag $TAG: version $full, base $base, pre-release $prerelease"
+          {
+            echo "VERSION=$full"
+            echo "BASE=$base"
+            echo "PRERELEASE=$prerelease"
+          } >>"$GITHUB_ENV"
+
+      - name: Release exists and its pre-release flag matches the tag
+        run: |
+          if ! marked=$(gh release view "$TAG" --json isPrerelease --jq .isPrerelease); then
             echo "::error::No GitHub release for $TAG. Create and publish it first."
+            exit 1
+          fi
+          if [ "$PRERELEASE" = true ] && [ "$marked" != true ]; then
+            echo "::error::$TAG is a pre-release tag, but the GitHub release is not marked as a pre-release. Tick 'Set as a pre-release' and run this again."
+            exit 1
+          fi
+          if [ "$PRERELEASE" = false ] && [ "$marked" = true ]; then
+            echo "::error::$TAG is a final release tag, but the GitHub release is marked as a pre-release. Untick it and run this again."
             exit 1
           fi
 
       - name: Versions match the tag
         run: |
-          version=${TAG#v}
           sh_v=$(sed -n 's/^PD_VERSION=//p' partydrop.sh)
           ps_v=$(sed -n "s/^\$PdVersion = '\([^']*\)'.*/\1/p" partydrop.ps1)
-          echo "tag $version, partydrop.sh $sh_v, partydrop.ps1 $ps_v"
+          echo "expecting $BASE: partydrop.sh $sh_v, partydrop.ps1 $ps_v"
           fail=0
-          [ "$sh_v" = "$version" ] || { echo "::error::partydrop.sh says $sh_v, tag says $version"; fail=1; }
-          [ "$ps_v" = "$version" ] || { echo "::error::partydrop.ps1 says $ps_v, tag says $version"; fail=1; }
-          if ! grep -Eq "^[0-9]{4}\.[0-9]{2}\.[0-9]{2} - ${version//./\\.}([, ]|$)" changes.md; then
-            echo "::error::changes.md has no entry for $version"
+          [ "$sh_v" = "$BASE" ] || { echo "::error::partydrop.sh says $sh_v, tag says $BASE"; fail=1; }
+          [ "$ps_v" = "$BASE" ] || { echo "::error::partydrop.ps1 says $ps_v, tag says $BASE"; fail=1; }
+          if ! grep -Eq "^[0-9]{4}\.[0-9]{2}\.[0-9]{2} - ${BASE//./\\.}([, ]|$)" changes.md; then
+            echo "::error::changes.md has no entry for $BASE"
             fail=1
           fi
           [ "$fail" = 0 ]
-          echo "VERSION=$version" >>"$GITHUB_ENV"
 
-      - name: Embedded config templates match copyparty.conf.in
+      - name: Embedded templates match the repo copies
         run: sh tools/check-template.sh
 
       - name: Build zip
         run: |
           dir=partydrop-$VERSION
           mkdir "$dir"
-          # Just the basics. copyparty.conf.in is left out: both launchers
-          # already carry it, and it only matters when editing the scripts.
+          # Just the basics. The .in templates are left out: both launchers
+          # already carry them, and they only matter when editing the scripts.
           cp README.md changes.md LICENSE partydrop.sh partydrop.ps1 "$dir/"
           chmod 755 "$dir/partydrop.sh"
+
+          # Pre-release: stamp the full version (1.2.0-rc1) into the copies
+          # being released. The repo keeps saying 1.2.0.
+          if [ "$VERSION" != "$BASE" ]; then
+            esc=${BASE//./\\.}
+            sed -i "s/^PD_VERSION=$esc\$/PD_VERSION=$VERSION/" "$dir/partydrop.sh"
+            sed -i "s/^\$PdVersion = '$esc'/\$PdVersion = '$VERSION'/" "$dir/partydrop.ps1"
+            grep -qx "PD_VERSION=$VERSION" "$dir/partydrop.sh" ||
+              { echo "::error::Could not stamp $VERSION into partydrop.sh"; exit 1; }
+            grep -q "^\$PdVersion = '$VERSION'" "$dir/partydrop.ps1" ||
+              { echo "::error::Could not stamp $VERSION into partydrop.ps1"; exit 1; }
+            echo "stamped $VERSION into both scripts"
+          fi
           zip -r -X "$dir.zip" "$dir"
           unzip -l "$dir.zip"
           echo "ZIP=$dir.zip" >>"$GITHUB_ENV"
+          echo "DIR=$dir" >>"$GITHUB_ENV"
 
       - name: Release notes from changes.md
         run: |
+          : >notes.md
+          if [ "$PRERELEASE" = true ]; then
+            printf '**Pre-release** of partydrop %s, for testing. The notes below are for %s as it stands right now.\n\n' \
+              "$BASE" "$BASE" >>notes.md
+          fi
+
           # The entry for this version: its header line down to the next header.
-          awk -v ver="$VERSION" '
+          awk -v ver="$BASE" '
             /^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9] - / {
               if (found) exit
               if (index($0, "- " ver ",") || index($0, "- " ver " ") ||
@@ -81,10 +131,19 @@ jobs:
               }
             }
             found { print }
-          ' changes.md >notes.md
+          ' changes.md >>notes.md
 
           # Link to everything since the previous version, by version order.
-          prev=$(git tag --sort=-v:refname | awk -v t="$TAG" 'seen { print; exit } $0 == t { seen = 1 }')
+          # versionsort.suffix puts 1.2.0-rc1 before 1.2.0. A final release
+          # compares against the previous final release; a pre-release against
+          # whatever tag came right before it.
+          final=0
+          [ "$PRERELEASE" = true ] || final=1
+          prev=$(git -c versionsort.suffix=- tag --sort=-v:refname |
+            awk -v t="$TAG" -v final="$final" '
+              seen && !(final && index($0, "-")) { print; exit }
+              $0 == t { seen = 1 }
+            ')
           if [ -n "$prev" ]; then
             printf '\n**Full changelog**: https://github.com/%s/compare/%s...%s\n' \
               "$GITHUB_REPOSITORY" "$prev" "$TAG" >>notes.md
@@ -95,5 +154,7 @@ jobs:
         run: |
           gh release edit "$TAG" --title "partydrop $VERSION" --notes-file notes.md
           # The loose scripts keep fixed names, so
-          # releases/latest/download/partydrop.sh always points at the newest one.
-          gh release upload "$TAG" "$ZIP" partydrop.sh partydrop.ps1 --clobber
+          # releases/latest/download/partydrop.sh always points at the newest
+          # final release. GitHub's "latest" skips pre-releases.
+          # Uploaded from the zip's folder, so a pre-release gets the stamped copies.
+          gh release upload "$TAG" "$ZIP" "$DIR/partydrop.sh" "$DIR/partydrop.ps1" --clobber
