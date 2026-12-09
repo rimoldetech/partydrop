@@ -10,6 +10,7 @@
 * New `cpp/custom.conf` for your own copyparty settings. partydrop creates it once with an explanatory header and examples, never overwrites it, and `copyparty.conf` includes it at the end (`% custom.conf`)
 * The header lives in the repo as `custom.conf.in`, and `tools/check-template.sh` now checks both templates in both launchers
 * copyparty's version checker is on: `vc-url: https://api.copyparty.eu/advisories` and `vc-exit`, checked every 3 hours (the minimum copyparty allows for that feed). copyparty stops with exit code 112 if a security advisory covers the running version
+* On Windows, copyparty exits 0 instead of 112 when it stops for an advisory (a copyparty bug: the exit happens on a side thread), so partydrop.ps1 also checks the advisory copyparty cached in `cpp\state\copyparty\vuln_advisory.json` when copyparty stops by itself
 * When copyparty stops that way, partydrop asks whether to download the latest copyparty and restart it with the same login and tunnel, even under `-o` / `-Offline`. No newer version, no terminal, or a no answer stops partydrop, with a reminder to drop `-o` / `-Offline` if it was given
 * Release workflow accepts pre-release tags like `v1.2.0-rc1`: notes come from the 1.2.0 entry, the GitHub release has to be marked as a pre-release, and the attached scripts have the full version stamped in, so their banner says 1.2.0-rc1
 * README: flags table headed by script and OS, with an example for each, and a warning that `-T` means `-Tunnel` in PowerShell

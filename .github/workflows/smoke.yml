@@ -50,6 +50,18 @@ jobs:
           done
           if ls -d "${TMPDIR:-/tmp}"/pe-copyparty* 2>/dev/null; then echo "sfx unpacked outside cpp/"; exit 1; fi
 
+      - name: Advisory stop (copyparty's test feed flags every version)
+        timeout-minutes: 5
+        run: |
+          printf '\n[global]\n  vc-url: https://api.copyparty.eu/advisories-test\n' >>cpp/custom.conf
+          set +e
+          sh ./partydrop.sh -T -n </dev/null >adv.log 2>&1
+          rc=$?
+          set -e
+          cat adv.log
+          [ "$rc" = 112 ] || { echo "expected exit 112, got $rc"; exit 1; }
+          grep -q 'copyparty stopped itself' adv.log
+
   windows:
     name: windows-latest (${{ matrix.shell }})
     strategy:
@@ -89,3 +101,19 @@ jobs:
           Get-Content cpp\versions.txt
           if (Test-Path "$env:APPDATA\copyparty") { throw 'copyparty wrote to %APPDATA%' }
           if (Get-ChildItem $env:TEMP -Filter '_MEI*' -ErrorAction SilentlyContinue) { throw 'PyInstaller unpacked into %TEMP%' }
+
+      - name: Advisory stop (copyparty's test feed flags every version)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          Add-Content -Path cpp\custom.conf -Value "`n[global]`n  vc-url: https://api.copyparty.eu/advisories-test"
+          $null = New-Item -ItemType File -Path empty.txt -Force
+          # Empty stdin, so partydrop sees no console and exits instead of asking.
+          $p = Start-Process '${{ matrix.shell }}' -PassThru -RedirectStandardInput empty.txt `
+            -RedirectStandardOutput adv.log -RedirectStandardError adv.err.log `
+            -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '.\partydrop.ps1', '-NoTunnel', '-NoClipboard'
+          $null = $p.Handle
+          $p.WaitForExit()
+          Get-Content adv.log, adv.err.log -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 112) { throw "expected exit 112, got $($p.ExitCode)" }
+          if (-not (Select-String -Path adv.log -Pattern 'copyparty stopped itself' -Quiet)) { throw 'no advisory message' }

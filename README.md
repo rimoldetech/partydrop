@@ -131,7 +131,7 @@ When that happens, partydrop asks whether to download the latest copyparty and r
 
 Say no and partydrop stops. If you started it with `-o` / `-Offline`, it reminds you that the update checks are off, so start it again without that flag to get the fix.
 
-On Windows, copyparty prints `*** hit enter to exit ***` and waits when it stops this way. Press Enter, and partydrop's question comes right after.
+On Windows, if copyparty prints `*** hit enter to exit ***` when it stops, press Enter and partydrop's question comes right after. Current copyparty versions don't, because of a copyparty bug that loses the exit code on Windows; partydrop works around that by reading the advisory copyparty saved in `cpp/state/copyparty/`.
 
 To see it happen, add this to `cpp/custom.conf`, which points copyparty at a test feed that flags every version:
 

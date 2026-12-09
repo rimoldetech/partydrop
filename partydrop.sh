@@ -630,7 +630,8 @@ cat <<'PARTYDROP_CONF'
   xff-hdr: cf-connecting-ip
 
   # Stop (exit code 112) if this copyparty version has a known security
-  # advisory; the launcher then offers to update.
+  # advisory; the launcher then offers to update. Checked every 3 hours,
+  # which is the minimum copyparty allows for this feed.
   vc-url: https://api.copyparty.eu/advisories
   vc-exit
 

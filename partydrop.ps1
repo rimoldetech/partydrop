@@ -386,6 +386,41 @@ function Read-YesNo([string]$Prompt, [bool]$DefaultYes = $false) {
     return ($answer.Trim() -match '^(y|yes)$')
 }
 
+# On Windows, copyparty loses vc-exit's exit code 112: its shutdown runs on a
+# separate signal thread there, and sys.exit on that thread only ends the
+# thread, so the process exits 0. So when copyparty stops by itself, check the
+# advisory feed it cached, the same way copyparty does: any open advisory for
+# copyparty whose patched version is newer than the one running.
+function Test-AdvisoryHit {
+    $cache = Join-Path $script:StateDir 'copyparty\vuln_advisory.json'
+    if (-not (Test-Path -LiteralPath $cache)) { return $false }
+    try {
+        $current = [version]((Get-VersionTag -Key 'copyparty').TrimStart('v'))
+        $text = [IO.File]::ReadAllText($cache)
+        # First line is the feed URL, the rest is the feed itself.
+        $parsed = ConvertFrom-Json -InputObject $text.Substring($text.IndexOf("`n") + 1)
+    }
+    catch {
+        Write-Verbose "Could not read the advisory cache: $($_.Exception.Message)"
+        return $false
+    }
+    foreach ($adv in $parsed) {
+        try {
+            $state = $adv.PSObject.Properties['state']
+            if ($null -ne $state -and $state.Value -eq 'closed') { continue }
+            foreach ($vuln in $adv.vulnerabilities) {
+                if ([string]$vuln.package.name -ne 'copyparty') { continue }
+                $patched = [version](([string]$vuln.patched_versions).Trim().Trim('.', 'v'))
+                if ($current -lt $patched) { return $true }
+            }
+        }
+        catch {
+            Write-Verbose "Skipping an advisory that could not be read: $($_.Exception.Message)"
+        }
+    }
+    return $false
+}
+
 # copyparty exited 112: its version checker found a security advisory for this
 # version (vc-url and vc-exit in the config). Offers to update and returns
 # $true when there is a newer copyparty to restart with.
@@ -492,7 +527,8 @@ $script:ConfTemplate = @'
   xff-hdr: cf-connecting-ip
 
   # Stop (exit code 112) if this copyparty version has a known security
-  # advisory; the launcher then offers to update.
+  # advisory; the launcher then offers to update. Checked every 3 hours,
+  # which is the minimum copyparty allows for this feed.
   vc-url: https://api.copyparty.eu/advisories
   vc-exit
 
@@ -672,12 +708,14 @@ function Invoke-Main {
     Push-Location -LiteralPath $script:Cpp
     try {
         while ($true) {
-            # On a non-zero exit, copyparty.exe prints "hit enter to exit" and
-            # waits, so the prompt below appears after the user presses Enter.
             & $script:CpBin -c $script:ConfFile
             $script:ExitCode = $LASTEXITCODE
-            # 112 is copyparty's vc-exit: a security advisory covers this version.
-            if ($script:ExitCode -ne 112) { break }
+            # Getting here means copyparty stopped by itself: Ctrl+C stops this
+            # script too. 112 is vc-exit (a security advisory covers this
+            # version); on Windows it arrives as 0, so check the cache as well.
+            $advisory = ($script:ExitCode -eq 112) -or (($script:ExitCode -eq 0) -and (Test-AdvisoryHit))
+            if (-not $advisory) { break }
+            $script:ExitCode = 112
             if (-not (Invoke-AdvisoryUpdate)) { break }
         }
     }
