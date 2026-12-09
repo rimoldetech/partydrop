@@ -296,6 +296,22 @@ function Close-Tunnel {
     }
 }
 
+# The URL exists as soon as Cloudflare hands it out, but it only works once
+# cloudflared has connected. Wait up to 15 seconds for that, so the link works
+# when it gets handed out; carry on with a note if it takes longer.
+function Wait-TunnelRegistered {
+    for ($i = 0; $i -lt 15; $i++) {
+        $log = ''
+        if (Test-Path -LiteralPath $script:CfLog) {
+            $log = [string](Get-Content -LiteralPath $script:CfLog -Raw -ErrorAction SilentlyContinue)
+        }
+        if ($log.Contains('Registered tunnel connection')) { return }
+        if ($script:CfProcess.HasExited) { break }
+        Start-Sleep -Seconds 1
+    }
+    Write-Warn "The tunnel URL is ready, but cloudflared hasn't connected to Cloudflare yet. The link may take a minute to start working."
+}
+
 # Returns the tunnel URL, or '' after two failed attempts.
 function Open-Tunnel {
     [IO.File]::WriteAllText($script:CfConfig, "no-autoupdate: true`n", $script:Utf8NoBom)
@@ -314,8 +330,15 @@ function Open-Tunnel {
             }
             # The lookahead skips api.trycloudflare.com, which shows up in errors.
             $found = [regex]::Match($log, 'https://(?!api\.)[a-z0-9-]+\.trycloudflare\.com')
-            if ($found.Success) { return $found.Value }
-            if ($log.Contains('failed to request quick Tunnel')) {
+            if ($found.Success) {
+                Wait-TunnelRegistered
+                return $found.Value
+            }
+            if ($log.Contains('status 429')) {
+                Write-Warn 'Cloudflare is rate-limiting quick tunnels from this address. Waiting a few minutes before trying again usually fixes it.'
+                break
+            }
+            if ($log.Contains('failed to request quick Tunnel') -or $log.Contains('quick tunnel provisioning failed')) {
                 Write-Warn 'Cloudflare refused the quick tunnel request.'
                 break
             }

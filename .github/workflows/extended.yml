@@ -65,15 +65,21 @@ jobs:
           ok=0
           if [ -n "$url" ]; then
             for i in $(seq 1 40); do
-              if curl -sf -A Mozilla -o tpage.html "$url/"; then ok=1; break; fi
+              if curl -sSf -A Mozilla -o tpage.html "$url/" 2>curl.err; then ok=1; break; fi
+              # macOS caches "no such host" for a new name; flush between tries.
+              if [ "$(uname -s)" = Darwin ]; then sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder || true; fi
               sleep 3
             done
+            [ "$ok" = 1 ] || { echo "last curl error:"; cat curl.err; }
           fi
           stop
           cat tun.log
           echo "--- cpp/cf.log"
           cat cpp/cf.log || true
           echo "::endgroup::"
+          if [ -z "$url" ] && grep -q 'status 429' cpp/cf.log; then
+            echo "::warning::Cloudflare rate-limited quick tunnels from this runner (429); tunnel checks skipped"
+          else
           [ -n "$url" ] || fail "no tunnel URL in the banner"
           [ "$ok" = 1 ] || fail "tunnel URL $url never answered"
           grep -q 'copyparty @ partydrop' tpage.html || fail "tunnel served the wrong page"
@@ -81,6 +87,7 @@ jobs:
           if pgrep -f 'cloudflared tunnel' >/dev/null; then fail "cloudflared still running after stop"; fi
           cat cpp/versions.txt
           echo "tunnel OK: $url"
+          fi
 
           echo "::group::Reuse login"
           start a.log -T; wait_local || { cat a.log; fail "run a never answered"; }; stop
@@ -181,6 +188,9 @@ jobs:
           Write-Host '--- cpp\cf.log'
           Get-Content cpp\cf.log -ErrorAction SilentlyContinue
           Write-Host '::endgroup::'
+          if (-not $url -and (Select-String -Path cpp\cf.log -SimpleMatch 'status 429' -Quiet)) {
+            Write-Host "::warning::Cloudflare rate-limited quick tunnels from this runner (429); tunnel checks skipped"
+          } else {
           if (-not $url) { throw 'no tunnel URL in the banner' }
           if (-not $page) { throw "tunnel URL $url never answered" }
           if ($page.Content -notmatch 'copyparty @ partydrop') { throw 'tunnel served the wrong page' }
@@ -189,6 +199,7 @@ jobs:
           if (Get-Process cloudflared -ErrorAction SilentlyContinue) { throw 'cloudflared still running after stop' }
           Get-Content cpp\versions.txt
           Write-Host "tunnel OK: $url"
+          }
 
           Write-Host '::group::Reuse login'
           foreach ($run in @(@('a.log', @('-NoTunnel')), @('b.log', @('-NoTunnel', '-ReuseLogin')), @('c.log', @('-NoTunnel')))) {

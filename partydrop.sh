@@ -561,6 +561,23 @@ ensure_cloudflared() {
     fi
 }
 
+# The URL exists as soon as Cloudflare hands it out, but it only works once
+# cloudflared has connected. Wait up to 15 seconds for that, so the link works
+# when it gets handed out; carry on with a note if it takes longer.
+wait_registered() {
+    reg_wait=0
+    while [ "$reg_wait" -lt 15 ]; do
+        log_text=$(cat -- "$cf_log")
+        case $log_text in
+            *"Registered tunnel connection"*) return 0 ;;
+        esac
+        kill -0 "$cf_pid" 2>/dev/null || break
+        sleep 1
+        reg_wait=$((reg_wait + 1))
+    done
+    warn "The tunnel URL is ready, but cloudflared hasn't connected to Cloudflare yet. The link may take a minute to start working."
+}
+
 start_tunnel() { # 0 with tunnel_url set, 1 after two failed attempts
     printf 'no-autoupdate: true\n' >"$cpp/cloudflared.yml"
     attempt=0
@@ -578,11 +595,16 @@ start_tunnel() { # 0 with tunnel_url set, 1 after two failed attempts
             tunnel_url=$(LC_ALL=C sed -n 's|.*\(https://[a-z0-9-]*\.trycloudflare\.com\).*|\1|p' "$cf_log" |
                 LC_ALL=C sed -e '/^https:\/\/api\./d' -e q)
             if [ -n "$tunnel_url" ]; then
+                wait_registered
                 return 0
             fi
             log_text=$(cat -- "$cf_log")
             case $log_text in
-                *"failed to request quick Tunnel"*)
+                *"status 429"*)
+                    warn "Cloudflare is rate-limiting quick tunnels from this address. Waiting a few minutes before trying again usually fixes it."
+                    break
+                    ;;
+                *"failed to request quick Tunnel"* | *"quick tunnel provisioning failed"*)
                     warn "Cloudflare refused the quick tunnel request."
                     break
                     ;;
