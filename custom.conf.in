@@ -1,0 +1,29 @@
+# custom.conf: your own copyparty settings for partydrop
+#
+# partydrop rewrites copyparty.conf on every launch but never touches this
+# file. copyparty.conf includes it at the very end, so whatever you put here
+# is added on top of partydrop's own settings.
+#
+# Start every block with a section header: [global], [accounts], or a volume
+# such as [/music]. Lines without one land in whatever section came last.
+#
+# You can add global options, accounts and volumes. You cannot take away what
+# partydrop sets up (the shared folder at /, the hidden cpp folder). A global
+# option partydrop already sets, such as name, takes the value from here,
+# since this file comes later.
+#
+# Relative paths start from the cpp folder. Every option is listed in
+# https://github.com/9001/copyparty/blob/hovudstraum/docs/example.conf
+#
+# Examples (remove the leading # to use one):
+#
+# [global]
+#   e2dsa  # index the share so search works
+#
+# [accounts]
+#   friend: some-long-password
+#
+# [/music]
+#   /home/me/Music  # or C:\Users\me\Music on Windows
+#   accs:
+#     r: friend

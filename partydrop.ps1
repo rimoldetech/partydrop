@@ -27,6 +27,13 @@
 .PARAMETER Offline
     Skip the update checks and use whatever is already in cpp\.
 
+.PARAMETER NoClipboard
+    Do not copy the login (and tunnel URL) to the clipboard.
+
+.PARAMETER ReuseLogin
+    Reuse the username and password from the last run instead of making new
+    ones. Everything else in the config is still rewritten.
+
 .PARAMETER Help
     Show usage and exit.
 #>
@@ -39,6 +46,8 @@ param(
     [ValidateRange(1, 65535)]
     [int]$Port = 3923,
     [switch]$Offline,
+    [switch]$NoClipboard,
+    [switch]$ReuseLogin,
     [switch]$Help
 )
 
@@ -47,7 +56,7 @@ $ErrorActionPreference = 'Stop'
 # The progress bar makes Invoke-WebRequest many times slower in 5.1.
 $ProgressPreference = 'SilentlyContinue'
 
-$PdVersion = '1.1.0'
+$PdVersion = '1.2.0'
 $ApiBase = 'https://api.github.com'
 if ($env:PARTYDROP_API_BASE) { $ApiBase = $env:PARTYDROP_API_BASE }
 
@@ -55,7 +64,7 @@ if ($Help) {
     Write-Host @"
 partydrop $PdVersion
 
-Usage: partydrop.ps1 [-Tunnel | -NoTunnel] [-LocalOnly] [-Port PORT] [-Offline] [-Help]
+Usage: partydrop.ps1 [-Tunnel | -NoTunnel] [-LocalOnly] [-Port PORT] [-Offline] [-NoClipboard] [-ReuseLogin] [-Help]
 
 Shares the folder this script sits in with copyparty, over the LAN and
 optionally through a Cloudflare quick tunnel.
@@ -65,6 +74,8 @@ optionally through a Cloudflare quick tunnel.
   -LocalOnly   local only: listen on 127.0.0.1 and ::1, no LAN access
   -Port PORT   port to listen on (default 3923)
   -Offline     skip update checks, use what is already in cpp\
+  -NoClipboard do not copy the login to the clipboard
+  -ReuseLogin  reuse the username and password from the last run
   -Help        show this help
 "@
     exit 0
@@ -119,6 +130,8 @@ $script:ExitCode = 0
 $script:PortNumber = $Port
 $script:OfflineMode = $Offline.IsPresent
 $script:LocalOnlyMode = $LocalOnly.IsPresent
+$script:ClipboardMode = -not $NoClipboard.IsPresent
+$script:ReuseMode = $ReuseLogin.IsPresent
 
 # Every path copyparty.exe (and the PyInstaller loader inside it) would write
 # to outside cpp\. Saved first and restored on exit, so the console keeps its
@@ -324,6 +337,49 @@ function Open-Tunnel {
     return ''
 }
 
+# Puts the login on the clipboard, so nobody has to select text in a console
+# that copyparty keeps writing to. Returns $false when there is no clipboard
+# to use (a service, CI, some remote sessions).
+function Copy-LoginToClipboard([string]$Text) {
+    try {
+        Set-Clipboard -Value $Text
+        return $true
+    }
+    catch {
+        Write-Verbose "Set-Clipboard failed: $($_.Exception.Message)"
+    }
+    try {
+        $clip = Join-Path $env:SystemRoot 'System32\clip.exe'
+        if (Test-Path -LiteralPath $clip) {
+            $Text | & $clip
+            return ($LASTEXITCODE -eq 0)
+        }
+    }
+    catch {
+        Write-Verbose "clip.exe failed: $($_.Exception.Message)"
+    }
+    return $false
+}
+
+# Reads the login from the [accounts] section of the last run's config, in the
+# form partydrop writes it. Returns $false when there is none to reuse.
+function Read-SavedLogin {
+    if (-not (Test-Path -LiteralPath $script:ConfFile)) { return $false }
+    $inAccounts = $false
+    foreach ($line in [IO.File]::ReadAllLines($script:ConfFile)) {
+        if ($line.StartsWith('[')) {
+            $inAccounts = ($line.Trim() -eq '[accounts]')
+            continue
+        }
+        if ($inAccounts -and $line -match '^\s+([A-Za-z0-9_]+):\s*([A-Za-z0-9]+)\s*$') {
+            $script:AdminUser = $Matches[1]
+            $script:AdminSecret = $Matches[2]
+            return $true
+        }
+    }
+    return $false
+}
+
 function Read-YesNo([string]$Prompt) {
     $answer = Read-Host -Prompt $Prompt
     return ($answer -match '^(y|yes)$')
@@ -403,10 +459,53 @@ $script:ConfTemplate = @'
   .
 
 @MASK_LINES@
+% custom.conf
 '@
 # <<< copyparty.conf.in
 
+# Written once to cpp\custom.conf when it does not exist, then left alone.
+# Must match custom.conf.in; tools/check-template.sh enforces that too.
+# >>> custom.conf.in
+$script:CustomTemplate = @'
+# custom.conf: your own copyparty settings for partydrop
+#
+# partydrop rewrites copyparty.conf on every launch but never touches this
+# file. copyparty.conf includes it at the very end, so whatever you put here
+# is added on top of partydrop's own settings.
+#
+# Start every block with a section header: [global], [accounts], or a volume
+# such as [/music]. Lines without one land in whatever section came last.
+#
+# You can add global options, accounts and volumes. You cannot take away what
+# partydrop sets up (the shared folder at /, the hidden cpp folder). A global
+# option partydrop already sets, such as name, takes the value from here,
+# since this file comes later.
+#
+# Relative paths start from the cpp folder. Every option is listed in
+# https://github.com/9001/copyparty/blob/hovudstraum/docs/example.conf
+#
+# Examples (remove the leading # to use one):
+#
+# [global]
+#   e2dsa  # index the share so search works
+#
+# [accounts]
+#   friend: some-long-password
+#
+# [/music]
+#   /home/me/Music  # or C:\Users\me\Music on Windows
+#   accs:
+#     r: friend
+'@
+# <<< custom.conf.in
+
 function Write-CopypartyConfig {
+    $customFile = Join-Path $script:Cpp 'custom.conf'
+    if (-not (Test-Path -LiteralPath $customFile)) {
+        $customText = ($script:CustomTemplate -replace "`r`n", "`n") + "`n"
+        [IO.File]::WriteAllText($customFile, $customText, $script:Utf8NoBom)
+    }
+
     $siteLine = '# no tunnel'
     if ($script:TunnelUrl) { $siteLine = "site: $($script:TunnelUrl)/" }
 
@@ -469,19 +568,40 @@ function Invoke-Main {
         }
     }
 
-    # A random username as well as a random password, so a login attempt has
-    # to guess both.
-    $script:AdminUser = 'admin_' + (Get-RandomString -Length 6 -Chars 'abcdefghijklmnopqrstuvwxyz0123456789')
-    $script:AdminSecret = Get-RandomString -Length 20 -Chars 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+    $reused = $false
+    if ($script:ReuseMode) {
+        $reused = Read-SavedLogin
+        if (-not $reused) { Write-Warn 'No saved login in cpp\copyparty.conf to reuse, so making a new one.' }
+    }
+    if (-not $reused) {
+        # A random username as well as a random password, so a login attempt
+        # has to guess both.
+        $script:AdminUser = 'admin_' + (Get-RandomString -Length 6 -Chars 'abcdefghijklmnopqrstuvwxyz0123456789')
+        $script:AdminSecret = Get-RandomString -Length 20 -Chars 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+    }
     if ($script:LocalOnlyMode) {
         $script:Bind = '127.0.0.1'
         if (Test-Ipv6Loopback) { $script:Bind = '127.0.0.1,::1' }
     }
     Write-CopypartyConfig
 
+    $copied = $false
+    if ($script:ClipboardMode) {
+        $login = New-Object System.Collections.Generic.List[string]
+        if ($script:TunnelUrl) { $login.Add("URL:  $($script:TunnelUrl)") }
+        $login.Add("User: $($script:AdminUser)")
+        $login.Add("Pass: $($script:AdminSecret)")
+        $copied = Copy-LoginToClipboard -Text ($login -join "`r`n")
+    }
+
     Write-Host ''
     Write-Host '==================================================' -ForegroundColor Yellow
-    Write-Host "  partydrop $PdVersion (session only)" -ForegroundColor Yellow
+    if ($reused) {
+        Write-Host "  partydrop $PdVersion (login reused from the last run)" -ForegroundColor Yellow
+    }
+    else {
+        Write-Host "  partydrop $PdVersion (session only)" -ForegroundColor Yellow
+    }
     Write-Host "  Sharing: $($script:Root)" -ForegroundColor Yellow
     Write-Host "  User:    $($script:AdminUser)" -ForegroundColor Green
     Write-Host "  Pass:    $($script:AdminSecret)" -ForegroundColor Green
@@ -490,6 +610,12 @@ function Invoke-Main {
     }
     if ($script:LocalOnlyMode) {
         Write-Host "  Local only: http://localhost:$($script:PortNumber)" -ForegroundColor Yellow
+    }
+    if ($copied) {
+        Write-Host '  Login copied to the clipboard, ready to paste.' -ForegroundColor Cyan
+    }
+    elseif ($script:ClipboardMode) {
+        Write-Host '  No clipboard available here; copy the login from above.' -ForegroundColor Yellow
     }
     Write-Host '==================================================' -ForegroundColor Yellow
     Write-Host ''

@@ -16,6 +16,8 @@ A checklist for keeping partydrop working, meant to be run every couple of month
 2. Check copyparty's config options still exist. Every option in `copyparty.conf.in` has to still be accepted: `p`, `i`, `crt-dir`, `dbpath`, `hist`, `ses-db`, `shr-db`, `name`, `shr`, `gsel`, `ui-filesz`, `snap-drop`, `usernames`, `site`, `rproxy`, `xff-hdr`.
     - Run `python3 cpp/copyparty-sfx.py --help | grep -e '--snap-drop'` (and so on) against a fresh download, or skim the release notes since the last check for "renamed" and "removed".
     - If one changed, edit `copyparty.conf.in`, copy the change into the embedded templates in both launchers, and run `sh tools/check-template.sh`.
+    - Also check the `% file` include syntax still works, since that's how `copyparty.conf` pulls in `custom.conf`: `grep -n 'startswith("% ")' copyparty/authsrv.py` in the copyparty repo.
+    - And that the example config `custom.conf.in` links to, `docs/example.conf`, is still there.
 
 3. Check copyparty still honors `XDG_CONFIG_HOME` first on every OS, since that's what keeps its state in `cpp/state`.
     - In the copyparty repo: `grep -n 'XDG_CONFIG_HOME' copyparty/__main__.py`. The check should still come before the `win32` and `darwin` branches.
@@ -51,7 +53,7 @@ To force copyparty or cloudflared to download again, delete its line from `cpp/v
 
 1. `shellcheck -s sh partydrop.sh tools/check-template.sh`
 2. `checkbashisms partydrop.sh tools/check-template.sh`
-3. `sh tools/check-template.sh`, since the config template lives in three places and this is what keeps them identical.
+3. `sh tools/check-template.sh`, since each template (`copyparty.conf.in` and `custom.conf.in`) lives in three places and this is what keeps them identical.
 4. On Windows: `Install-Module PSScriptAnalyzer -Scope CurrentUser`, then `Invoke-ScriptAnalyzer -Path .\partydrop.ps1 -Severity Warning, Error`.
 
 All four should come back clean. The Lint workflow runs the same thing on every push.

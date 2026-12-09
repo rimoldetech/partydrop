@@ -36,6 +36,7 @@ Linux and macOS:
 - `sha256sum`, `shasum` or `openssl` (macOS has `shasum` and `openssl` already)
 - `tar` and `gzip`
 - Python 3.10 or newer is used if you have it. If you don't, partydrop downloads a standalone Python into `cpp/python`, so this one is optional.
+- For the clipboard copy: `pbcopy` (built into macOS), or `wl-copy`, `xclip` or `xsel` on a Linux desktop. Also optional; without one, copy the login from the box.
 
 Both:
 
@@ -60,7 +61,7 @@ Run those from inside the folder you're going to share, and the script lands whe
 4. Run `powershell -ExecutionPolicy Bypass -File .\partydrop.ps1`, since Windows blocks downloaded scripts by default.
     - Or run `Unblock-File .\partydrop.ps1` once, and from then on just `.\partydrop.ps1`.
 5. Answer `y` or `n` when it asks about the Cloudflare tunnel.
-6. Copy the username and password from the box it prints.
+6. The username and password (and the tunnel URL, if you started one) are in the box it prints, and already on your clipboard.
 7. Open the address copyparty prints (or the tunnel URL) and log in with them.
 
 ## Linux and macOS
@@ -70,23 +71,39 @@ Run those from inside the folder you're going to share, and the script lands whe
 3. `cd ~/transfer`
 4. Run `sh partydrop.sh`. No `chmod +x` needed when you call it through `sh`.
 5. Answer `y` or `n` when it asks about the Cloudflare tunnel.
-6. Copy the username and password from the box it prints.
+6. The username and password (and the tunnel URL, if you started one) are in the box it prints, and already on your clipboard.
 7. Open the address copyparty prints (or the tunnel URL) and log in with them.
 
 The first run takes a minute: it downloads copyparty, sets up a Python environment in `cpp/venv`, and installs Pillow and mutagen into it for thumbnails and media tags. Later runs start in a couple of seconds.
 
 ## Flags
 
-| sh | PowerShell | What it does |
+Both launchers take the same options. Linux and macOS use short flags, Windows uses full names:
+
+```sh
+sh partydrop.sh -t -p 8080
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\partydrop.ps1 -Tunnel -Port 8080
+```
+
+| Linux and macOS (`partydrop.sh`) | Windows (`partydrop.ps1`) | What it does |
 | --- | --- | --- |
 | `-t` | `-Tunnel` | Start the tunnel without asking |
 | `-T` | `-NoTunnel` | Skip the tunnel without asking |
 | `-l` | `-LocalOnly` | Listen on `127.0.0.1` (and `::1`) only. Nothing on the LAN can connect. |
 | `-p PORT` | `-Port PORT` | Listen port, default 3923 |
 | `-o` | `-Offline` | Skip the update checks and use what's already in `cpp/` |
+| `-n` | `-NoClipboard` | Don't copy the login to the clipboard |
+| `-r` | `-ReuseLogin` | Reuse the username and password from the last run instead of making new ones |
 | `-h` | `-Help` | Show usage |
 
 `-l` and `-t` work together: the tunnel still reaches copyparty through localhost, but your LAN can't.
+
+`-r` is for when the same people will be back, so you don't have to send them a new login every time. Only the login carries over: the tunnel URL is still new every launch, and so is everything else in the config. If there's no login from a previous run to reuse, partydrop says so and makes a new one. A login you reuse stays good for as long as you keep reusing it, so drop `-r` once the people who had it no longer need it.
+
+On Windows, stick to the full names. PowerShell accepts any unambiguous start of a name and ignores case, so `-T` there means `-Tunnel`, the opposite of `-T` on Linux and macOS.
 
 If there's no terminal to ask on (cron, a pipe, a scheduled task) and you didn't pass a tunnel flag, partydrop skips the tunnel.
 
@@ -98,6 +115,30 @@ With the tunnel, use the `https://...trycloudflare.com` URL from the box. It's d
 
 Either way, log in with the username and password from the box.
 
+## The clipboard
+
+As soon as it starts, partydrop puts the login on your clipboard as `URL:` (with the tunnel), `User:` and `Pass:` lines, ready to paste into a message to whoever needs it. The box says so when it worked.
+
+That beats selecting it in the console. In the classic Windows console window, selecting text pauses everything writing to it, so copyparty stalls until you press Enter or right-click. And double-clicking a tunnel URL only grabs the piece between two dashes.
+
+If you've turned on Windows clipboard history (Win+V), or run a clipboard manager on Linux, the password sticks around there after the session ends. Pass `-NoClipboard` or `-n` if that bothers you.
+
+## Your own copyparty settings
+
+copyparty can do a lot more than partydrop turns on: search, more accounts, extra folders shared from elsewhere, and so on. Those go in `cpp/custom.conf`.
+
+partydrop rewrites `cpp/copyparty.conf` every launch, so don't edit that one; your changes would be gone next time. `custom.conf` is yours. partydrop creates it on the first launch, with a header explaining how it works and a few commented-out examples, and never touches it again. `copyparty.conf` includes it at the very end.
+
+1. Open `cpp/custom.conf` in Notepad, nano, or whichever editor you like.
+2. Add your settings below the header, each block under a section header like `[global]`, `[accounts]` or `[/music]`.
+3. Stop partydrop and start it again, since copyparty only reads its config at startup.
+
+Every option is in copyparty's [example config](https://github.com/9001/copyparty/blob/hovudstraum/docs/example.conf).
+
+You can add global options, accounts and volumes, and a global option partydrop already sets, like `name`, takes your value instead. You can't take away what partydrop sets up: the shared folder at `/` and the hidden `cpp/` folder stay. Relative paths start from `cpp/`.
+
+Deleting `custom.conf` gets you a fresh one with the header on the next launch.
+
 ## What's in cpp/
 
 | Path | What it is |
@@ -106,6 +147,7 @@ Either way, log in with the username and password from the box.
 | `cloudflared.exe` / `cloudflared` | cloudflared, only if you used the tunnel |
 | `versions.txt` | Release tags of what's downloaded, so unchanged ones aren't downloaded again |
 | `copyparty.conf` | The config, rewritten every launch with the new login |
+| `custom.conf` | Your own copyparty settings, created once and never touched again |
 | `state/` | copyparty's own state: salts, certificate, and the like |
 | `tmp/` | Temp files, including copyparty's unpacked runtime |
 | `python/` | Standalone Python, only if your system didn't have a usable one |
@@ -116,7 +158,7 @@ Either way, log in with the username and password from the box.
 
 Deleting `cpp/` resets everything. The next launch downloads it all again.
 
-The username and password stay in `cpp/copyparty.conf` after you stop partydrop. They're overwritten on the next launch.
+The username and password stay in `cpp/copyparty.conf` after you stop partydrop. They're replaced on the next launch, unless you pass `-r` / `-ReuseLogin` to keep them.
 
 ## Upgrading from Launch-Cpp.ps1
 

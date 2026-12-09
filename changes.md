@@ -1,5 +1,18 @@
 # Changes
 
+2026.12.08 - 1.2.0, login on the clipboard, reusable login, custom settings
+
+* The login (`URL:` with the tunnel, `User:`, `Pass:`) is copied to the clipboard at startup, and the box says when it worked
+* Windows: Set-Clipboard, falling back to clip.exe
+* Linux and macOS: pbcopy, wl-copy, xclip or xsel, whichever is there; skipped quietly when there's no desktop session
+* New flag to turn it off: `-NoClipboard` / `-n`
+* New flag to keep the last run's login: `-ReuseLogin` / `-r`. Only the username and password carry over; the rest of the config, including the tunnel URL, is still rewritten every launch. Falls back to a new login, with a warning, when there's none to reuse
+* New `cpp/custom.conf` for your own copyparty settings. partydrop creates it once with an explanatory header and examples, never overwrites it, and `copyparty.conf` includes it at the end (`% custom.conf`)
+* The header lives in the repo as `custom.conf.in`, and `tools/check-template.sh` now checks both templates in both launchers
+* README: flags table headed by script and OS, with an example for each, and a warning that `-T` means `-Tunnel` in PowerShell
+
+Reasons for changes: copying the login out of the console was a pain, handing the same people a new login every launch got old, and any change made to copyparty.conf was lost on the next launch. Selecting text in the classic Windows console pauses copyparty until the selection ends, and a double-click only grabs part of a tunnel URL.
+
 2026.12.08 - 1.1.0, random username
 
 * The login is now `admin_` plus six random lowercase letters or digits, generated every launch alongside the password, matching the last version of Launch-Cpp.ps1

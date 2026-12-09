@@ -1,7 +1,7 @@
 #!/bin/sh
-# check-template.sh: confirm that the config template embedded in both
-# launchers matches copyparty.conf.in byte for byte (line endings aside).
-# Exits non-zero and prints a diff on any drift.
+# check-template.sh: confirm that the templates embedded in both launchers
+# (copyparty.conf.in and custom.conf.in) match the files in the repo byte for
+# byte, line endings aside. Exits non-zero and prints a diff on any drift.
 set -eu
 
 missing=""
@@ -18,27 +18,30 @@ tmp=$(mktemp "${TMPDIR:-/tmp}/pd-check.XXXXXX")
 # Unquoted glob on purpose: removes the .canon and .out files too.
 trap 'rm -f -- "$tmp" "$tmp".*' EXIT
 
-# Lines between the >>> and <<< markers, minus the opening line (cat <<'...'
-# or $script:ConfTemplate = @') and the closing line (the heredoc delimiter or '@).
-extract() {
+# Lines between the ">>> NAME" and "<<< NAME" markers, minus the opening line
+# (cat <<'...' or $script:... = @') and the closing line (the heredoc
+# delimiter or '@).
+extract() { # file template-name
     LC_ALL=C tr -d '\r' <"$1" |
-        LC_ALL=C sed -n '/^# >>> copyparty.conf.in$/,/^# <<< copyparty.conf.in$/p' |
+        LC_ALL=C sed -n "/^# >>> $2\$/,/^# [<][<][<] $2\$/p" |
         LC_ALL=C sed '1,2d' | LC_ALL=C sed '$d' | LC_ALL=C sed '$d'
 }
 
-LC_ALL=C tr -d '\r' <"$root/copyparty.conf.in" >"$tmp.canon"
 status=0
-for f in partydrop.sh partydrop.ps1; do
-    extract "$root/$f" >"$tmp.out"
-    if [ ! -s "$tmp.out" ]; then
-        printf 'MISSING: no template markers found in %s\n' "$f" >&2
-        status=1
-    elif cmp -s "$tmp.canon" "$tmp.out"; then
-        printf 'ok: %s\n' "$f"
-    else
-        printf 'DRIFT: %s does not match copyparty.conf.in\n' "$f" >&2
-        diff -u "$tmp.canon" "$tmp.out" >&2 || :
-        status=1
-    fi
+for tmpl in copyparty.conf.in custom.conf.in; do
+    LC_ALL=C tr -d '\r' <"$root/$tmpl" >"$tmp.canon"
+    for f in partydrop.sh partydrop.ps1; do
+        extract "$root/$f" "$tmpl" >"$tmp.out"
+        if [ ! -s "$tmp.out" ]; then
+            printf 'MISSING: no %s markers found in %s\n' "$tmpl" "$f" >&2
+            status=1
+        elif cmp -s "$tmp.canon" "$tmp.out"; then
+            printf 'ok: %s in %s\n' "$tmpl" "$f"
+        else
+            printf 'DRIFT: %s in %s does not match the repo copy\n' "$tmpl" "$f" >&2
+            diff -u "$tmp.canon" "$tmp.out" >&2 || :
+            status=1
+        fi
+    done
 done
 exit "$status"

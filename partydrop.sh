@@ -10,7 +10,7 @@
 
 set -eu
 
-PD_VERSION=1.1.0
+PD_VERSION=1.2.0
 PY_SERIES=3.13
 api_base=${PARTYDROP_API_BASE:-https://api.github.com}
 
@@ -18,12 +18,14 @@ port=3923
 tunnel=ask
 local_only=0
 offline=0
+clipboard=1
+reuse_login=0
 
 usage() {
     printf '%s\n' \
         "partydrop $PD_VERSION" \
         "" \
-        "Usage: partydrop.sh [-t | -T] [-l] [-p PORT] [-o] [-h]" \
+        "Usage: partydrop.sh [-t | -T] [-l] [-p PORT] [-o] [-n] [-r] [-h]" \
         "" \
         "Shares the folder this script sits in with copyparty, over the LAN and" \
         "optionally through a Cloudflare quick tunnel." \
@@ -33,6 +35,8 @@ usage() {
         "  -l        local only: listen on 127.0.0.1 and ::1, no LAN access" \
         "  -p PORT   port to listen on (default 3923)" \
         "  -o        offline: skip update checks, use what is already in cpp/" \
+        "  -n        do not copy the login to the clipboard" \
+        "  -r        reuse the username and password from the last run" \
         "  -h        show this help"
 }
 
@@ -64,13 +68,15 @@ die() {
 # --------------------------------------------------------------------------
 seen_t=0
 seen_T=0
-while getopts tTlp:oh opt; do
+while getopts tTlp:onrh opt; do
     case $opt in
         t) seen_t=1 ;;
         T) seen_T=1 ;;
         l) local_only=1 ;;
         p) port=$OPTARG ;;
         o) offline=1 ;;
+        n) clipboard=0 ;;
+        r) reuse_login=1 ;;
         h) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -230,6 +236,24 @@ random_string() {
         rs_i=$((rs_i + 1))
     done
     printf '%s\n' "${rs%"$rs_tail"}"
+}
+
+# copy_to_clipboard text -> 0 when a clipboard tool took it.
+# pbcopy on macOS; wl-copy, xclip or xsel on a Linux desktop. Over SSH or on
+# a server there is usually none, and that is fine. xclip and wl-copy stay
+# behind to serve the clipboard, so their output goes nowhere near ours.
+copy_to_clipboard() {
+    if [ "$os" = Darwin ] && command -v pbcopy >/dev/null 2>&1; then
+        printf '%s\n' "$1" | pbcopy
+    elif [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null 2>&1; then
+        printf '%s\n' "$1" | wl-copy >/dev/null 2>&1
+    elif [ -n "${DISPLAY:-}" ] && command -v xclip >/dev/null 2>&1; then
+        printf '%s\n' "$1" | xclip -selection clipboard >/dev/null 2>&1
+    elif [ -n "${DISPLAY:-}" ] && command -v xsel >/dev/null 2>&1; then
+        printf '%s\n' "$1" | xsel --clipboard --input >/dev/null 2>&1
+    else
+        return 1
+    fi
 }
 
 ask_yes_no() { # prompt -> 0 on yes
@@ -615,8 +639,47 @@ cat <<'PARTYDROP_CONF'
   .
 
 @MASK_LINES@
+% custom.conf
 PARTYDROP_CONF
 # <<< copyparty.conf.in
+}
+
+# Written once to cpp/custom.conf when it does not exist, then left alone.
+# Must match custom.conf.in; tools/check-template.sh enforces that too.
+custom_template() {
+# >>> custom.conf.in
+cat <<'PARTYDROP_CUSTOM'
+# custom.conf: your own copyparty settings for partydrop
+#
+# partydrop rewrites copyparty.conf on every launch but never touches this
+# file. copyparty.conf includes it at the very end, so whatever you put here
+# is added on top of partydrop's own settings.
+#
+# Start every block with a section header: [global], [accounts], or a volume
+# such as [/music]. Lines without one land in whatever section came last.
+#
+# You can add global options, accounts and volumes. You cannot take away what
+# partydrop sets up (the shared folder at /, the hidden cpp folder). A global
+# option partydrop already sets, such as name, takes the value from here,
+# since this file comes later.
+#
+# Relative paths start from the cpp folder. Every option is listed in
+# https://github.com/9001/copyparty/blob/hovudstraum/docs/example.conf
+#
+# Examples (remove the leading # to use one):
+#
+# [global]
+#   e2dsa  # index the share so search works
+#
+# [accounts]
+#   friend: some-long-password
+#
+# [/music]
+#   /home/me/Music  # or C:\Users\me\Music on Windows
+#   accs:
+#     r: friend
+PARTYDROP_CUSTOM
+# <<< custom.conf.in
 }
 
 # One masking volume per launcher next to this script. A volume pointing at a
@@ -635,6 +698,9 @@ write_masks() {
 }
 
 write_config() {
+    if [ ! -e "$cpp/custom.conf" ]; then
+        custom_template >"$cpp/custom.conf"
+    fi
     conf_out=$cpp/copyparty.conf
     conf_a=$(mktemp "$TMPDIR/pd-conf.XXXXXX")
     conf_b=$(mktemp "$TMPDIR/pd-conf.XXXXXX")
@@ -659,6 +725,19 @@ write_config() {
     done <"$conf_a" >"$conf_b"
     rm -f -- "$conf_a"
     mv -f -- "$conf_b" "$conf_out"
+}
+
+# Sets username and password from the [accounts] section of the last run's
+# cpp/copyparty.conf. 1 when there is no file or no login in the form
+# partydrop writes (letters, digits and _ for the name, alphanumeric password).
+read_saved_login() {
+    [ -f "$cpp/copyparty.conf" ] || return 1
+    saved=$(LC_ALL=C sed -n '/^\[accounts\]/,/^\[\//p' "$cpp/copyparty.conf" |
+        LC_ALL=C sed -n 's/^[[:space:]][[:space:]]*\([A-Za-z0-9_][A-Za-z0-9_]*\):[[:space:]]*\([A-Za-z0-9][A-Za-z0-9]*\)[[:space:]]*$/\1 \2/p' |
+        LC_ALL=C sed -n 1p)
+    [ -n "$saved" ] || return 1
+    username=${saved%% *}
+    password=${saved#* }
 }
 
 # --------------------------------------------------------------------------
@@ -688,13 +767,23 @@ if [ "$tunnel" = yes ]; then
     fi
 fi
 
-# A random username as well as a random password, so a login attempt has to
-# guess both.
-user_suffix=$(random_string 6 'a-z0-9')
-[ "${#user_suffix}" -eq 6 ] || die "Could not generate a username."
-username=admin_$user_suffix
-password=$(random_string 20 'A-Za-z0-9')
-[ "${#password}" -eq 20 ] || die "Could not generate a password."
+reused=0
+if [ "$reuse_login" -eq 1 ]; then
+    if read_saved_login; then
+        reused=1
+    else
+        warn "No saved login in cpp/copyparty.conf to reuse, so making a new one."
+    fi
+fi
+if [ "$reused" -eq 0 ]; then
+    # A random username as well as a random password, so a login attempt has
+    # to guess both.
+    user_suffix=$(random_string 6 'a-z0-9')
+    [ "${#user_suffix}" -eq 6 ] || die "Could not generate a username."
+    username=admin_$user_suffix
+    password=$(random_string 20 'A-Za-z0-9')
+    [ "${#password}" -eq 20 ] || die "Could not generate a password."
+fi
 
 if [ "$local_only" -eq 1 ]; then
     bind=127.0.0.1
@@ -708,8 +797,23 @@ else
 fi
 write_config
 
+copied=0
+if [ "$clipboard" -eq 1 ]; then
+    login="User: $username
+Pass: $password"
+    if [ -n "$tunnel_url" ]; then
+        login="URL:  $tunnel_url
+$login"
+    fi
+    if copy_to_clipboard "$login"; then copied=1; fi
+fi
+
 printf '\n%s==================================================%s\n' "$c_bold" "$c_off"
-printf '%s  partydrop %s (session only)%s\n' "$c_bold" "$PD_VERSION" "$c_off"
+if [ "$reused" -eq 1 ]; then
+    printf '%s  partydrop %s (login reused from the last run)%s\n' "$c_bold" "$PD_VERSION" "$c_off"
+else
+    printf '%s  partydrop %s (session only)%s\n' "$c_bold" "$PD_VERSION" "$c_off"
+fi
 printf '%s  Sharing: %s%s\n' "$c_bold" "$root" "$c_off"
 printf '%s  User:    %s%s%s\n' "$c_bold" "$c_ok" "$username" "$c_off"
 printf '%s  Pass:    %s%s%s\n' "$c_bold" "$c_ok" "$password" "$c_off"
@@ -718,6 +822,9 @@ if [ -n "$tunnel_url" ]; then
 fi
 if [ "$local_only" -eq 1 ]; then
     printf '%s  Local only: http://localhost:%s%s\n' "$c_bold" "$port" "$c_off"
+fi
+if [ "$copied" -eq 1 ]; then
+    printf '%s  Login copied to the clipboard, ready to paste.%s\n' "$c_info" "$c_off"
 fi
 printf '%s==================================================%s\n\n' "$c_bold" "$c_off"
 
