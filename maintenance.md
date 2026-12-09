@@ -19,6 +19,12 @@ A checklist for keeping partydrop working, meant to be run every couple of month
     - Also check the `% file` include syntax still works, since that's how `copyparty.conf` pulls in `custom.conf`: `grep -n 'startswith("% ")' copyparty/authsrv.py` in the copyparty repo.
     - And that the example config `custom.conf.in` links to, `docs/example.conf`, is still there.
 
+2.5. Check copyparty's version checker still works the way both launchers expect:
+    - `--vc-url` and `--vc-exit` still exist, and `--vc-exit` still exits with code 112 (`grep -n '112' copyparty/svchub.py` in the copyparty repo). Both launchers treat 112 as "a security advisory covers this version".
+    - The 3-hour minimum for `api.copyparty.eu` (`grep -n 'vc-age too low' copyparty/svchub.py`). If it changed, update the comment in `copyparty.conf.in` and the README.
+    - `copyparty.exe` still waits for Enter after a non-zero exit (`confirm()` in `scripts/pyinstaller/loader.py`). The README mentions it.
+    - To try the whole flow, put `vc-url: https://api.copyparty.eu/advisories-test` under `[global]` in `cpp/custom.conf` and launch.
+
 3. Check copyparty still honors `XDG_CONFIG_HOME` first on every OS, since that's what keeps its state in `cpp/state`.
     - In the copyparty repo: `grep -n 'XDG_CONFIG_HOME' copyparty/__main__.py`. The check should still come before the `win32` and `darwin` branches.
     - The smoke test's "State stayed inside cpp" step catches this too.

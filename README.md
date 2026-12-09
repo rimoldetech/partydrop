@@ -123,6 +123,27 @@ That beats selecting it in the console. In the classic Windows console window, s
 
 If you've turned on Windows clipboard history (Win+V), or run a clipboard manager on Linux, the password sticks around there after the session ends. Pass `-NoClipboard` or `-n` if that bothers you.
 
+## Security advisories
+
+partydrop turns on copyparty's version checker. Every 3 hours, copyparty checks [its advisory feed](https://github.com/9001/copyparty/security/advisories) (`https://api.copyparty.eu/advisories`, the "upgrade when you can" level). If the running version has a known vulnerability, copyparty stops on the spot rather than keep serving.
+
+When that happens, partydrop asks whether to download the latest copyparty and restart it. Say yes, and it updates and restarts copyparty with the same login, tunnel and URL, so whoever is connected can just reload. That works even if you started with `-o` / `-Offline`, since saying yes is your go-ahead to go online. If no fixed version is out yet, partydrop says so and stops.
+
+Say no and partydrop stops. If you started it with `-o` / `-Offline`, it reminds you that the update checks are off, so start it again without that flag to get the fix.
+
+On Windows, copyparty prints `*** hit enter to exit ***` and waits when it stops this way. Press Enter, and partydrop's question comes right after.
+
+To see it happen, add this to `cpp/custom.conf`, which points copyparty at a test feed that flags every version:
+
+```
+[global]
+  vc-url: https://api.copyparty.eu/advisories-test
+```
+
+Take it back out when you're done, or every launch will stop right away.
+
+If copyparty can't reach the feed, it logs that and keeps running.
+
 ## Your own copyparty settings
 
 copyparty can do a lot more than partydrop turns on: search, more accounts, extra folders shared from elsewhere, and so on. Those go in `cpp/custom.conf`.

@@ -1,6 +1,6 @@
 # Changes
 
-2026.12.08 - 1.2.0, login on the clipboard, reusable login, custom settings
+2026.12.08 - 1.2.0, login on the clipboard, reusable login, custom settings, advisory check
 
 * The login (`URL:` with the tunnel, `User:`, `Pass:`) is copied to the clipboard at startup, and the box says when it worked
 * Windows: Set-Clipboard, falling back to clip.exe
@@ -9,10 +9,12 @@
 * New flag to keep the last run's login: `-ReuseLogin` / `-r`. Only the username and password carry over; the rest of the config, including the tunnel URL, is still rewritten every launch. Falls back to a new login, with a warning, when there's none to reuse
 * New `cpp/custom.conf` for your own copyparty settings. partydrop creates it once with an explanatory header and examples, never overwrites it, and `copyparty.conf` includes it at the end (`% custom.conf`)
 * The header lives in the repo as `custom.conf.in`, and `tools/check-template.sh` now checks both templates in both launchers
+* copyparty's version checker is on: `vc-url: https://api.copyparty.eu/advisories` and `vc-exit`, checked every 3 hours (the minimum copyparty allows for that feed). copyparty stops with exit code 112 if a security advisory covers the running version
+* When copyparty stops that way, partydrop asks whether to download the latest copyparty and restart it with the same login and tunnel, even under `-o` / `-Offline`. No newer version, no terminal, or a no answer stops partydrop, with a reminder to drop `-o` / `-Offline` if it was given
 * Release workflow accepts pre-release tags like `v1.2.0-rc1`: notes come from the 1.2.0 entry, the GitHub release has to be marked as a pre-release, and the attached scripts have the full version stamped in, so their banner says 1.2.0-rc1
 * README: flags table headed by script and OS, with an example for each, and a warning that `-T` means `-Tunnel` in PowerShell
 
-Reasons for changes: copying the login out of the console was a pain, handing the same people a new login every launch got old, and any change made to copyparty.conf was lost on the next launch. Selecting text in the classic Windows console pauses copyparty until the selection ends, and a double-click only grabs part of a tunnel URL.
+Reasons for changes: copying the login out of the console was a pain, handing the same people a new login every launch got old, any change made to copyparty.conf was lost on the next launch, and a session left running could keep serving a copyparty with a known vulnerability. Selecting text in the classic Windows console pauses copyparty until the selection ends, and a double-click only grabs part of a tunnel URL.
 
 2026.12.08 - 1.1.0, random username
 

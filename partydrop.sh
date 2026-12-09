@@ -256,12 +256,14 @@ copy_to_clipboard() {
     fi
 }
 
-ask_yes_no() { # prompt -> 0 on yes
+ask_yes_no() { # prompt [default y|n] -> 0 on yes
     printf '%s ' "$1"
     answer=""
     read -r answer || answer=""
     case $answer in
         [Yy] | [Yy][Ee][Ss]) return 0 ;;
+        [Nn] | [Nn][Oo]) return 1 ;;
+        '') [ "${2:-n}" = y ] ;;
         *) return 1 ;;
     esac
 }
@@ -627,6 +629,11 @@ cat <<'PARTYDROP_CONF'
   rproxy: -1
   xff-hdr: cf-connecting-ip
 
+  # Stop (exit code 112) if this copyparty version has a known security
+  # advisory; the launcher then offers to update.
+  vc-url: https://api.copyparty.eu/advisories
+  vc-exit
+
 [accounts]
   @USERNAME@: @PASSWORD@
 
@@ -740,6 +747,41 @@ read_saved_login() {
     password=${saved#* }
 }
 
+# copyparty exited 112: its version checker found a security advisory for this
+# version (vc-url and vc-exit in the config). Offers to update and returns 0
+# when there is a newer copyparty to restart with, 1 to stop.
+handle_advisory_exit() {
+    cp_old=$(version_get copyparty)
+    printf '\n' >&2
+    warn "copyparty stopped itself: ${cp_old:-this version} has a known security advisory (details in copyparty's output above, and at https://github.com/9001/copyparty/security/advisories)."
+    if [ ! -t 0 ]; then
+        warn "No terminal to ask on. Update copyparty by starting partydrop again without -o."
+        return 1
+    fi
+    if ask_yes_no "Download the latest copyparty and restart it? [Y/n]" y; then
+        # Saying yes is permission to go online, even if -o was given.
+        was_offline=$offline
+        offline=0
+        ensure_copyparty
+        cp_new=$(version_get copyparty)
+        if [ "$cp_updated" -eq 0 ] || [ "$cp_new" = "$cp_old" ]; then
+            offline=$was_offline
+            warn "No newer copyparty than ${cp_old:-this one} could be downloaded. The fix may not be released yet; check the advisory and try again later."
+            return 1
+        fi
+        ensure_venv
+        offline=$was_offline
+        info "Updated copyparty $cp_old to $cp_new. Restarting it with the same login and tunnel..."
+        return 0
+    fi
+    if [ "$offline" -eq 1 ]; then
+        warn "You started partydrop with -o, which skips update checks. Start it again without -o to get the fixed copyparty."
+    else
+        info "Start partydrop again later. It checks for a newer copyparty on every launch."
+    fi
+    return 1
+}
+
 # --------------------------------------------------------------------------
 # Main
 # --------------------------------------------------------------------------
@@ -749,7 +791,7 @@ ensure_venv
 
 if [ "$tunnel" = ask ]; then
     if [ -t 0 ]; then
-        if ask_yes_no "Launch Cloudflare Tunnel? [y/N]"; then tunnel=yes; else tunnel=no; fi
+        if ask_yes_no "Launch Cloudflare Tunnel? [y/N]" n; then tunnel=yes; else tunnel=no; fi
     else
         tunnel=no
         info "No terminal to ask on, so no tunnel. Use -t to start one."
@@ -759,7 +801,7 @@ fi
 if [ "$tunnel" = yes ]; then
     ensure_cloudflared
     if ! start_tunnel; then
-        if [ -t 0 ] && ask_yes_no "Tunnel failed. Run without it? [y/N]"; then
+        if [ -t 0 ] && ask_yes_no "Tunnel failed. Run without it? [y/N]" n; then
             tunnel=no
         else
             die "Tunnel failed, stopping."
@@ -829,8 +871,13 @@ fi
 printf '%s==================================================%s\n\n' "$c_bold" "$c_off"
 
 cd -- "$cpp" || die "Cannot enter $cpp"
-set +e
-"$venv_py" "$cp_bin" -c "$cpp/copyparty.conf"
-rc=$?
-set -e
+while :; do
+    set +e
+    "$venv_py" "$cp_bin" -c "$cpp/copyparty.conf"
+    rc=$?
+    set -e
+    # 112 is copyparty's vc-exit: a security advisory covers this version.
+    [ "$rc" -eq 112 ] || break
+    handle_advisory_exit || break
+done
 exit "$rc"

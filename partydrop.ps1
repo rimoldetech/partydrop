@@ -380,9 +380,53 @@ function Read-SavedLogin {
     return $false
 }
 
-function Read-YesNo([string]$Prompt) {
+function Read-YesNo([string]$Prompt, [bool]$DefaultYes = $false) {
     $answer = Read-Host -Prompt $Prompt
-    return ($answer -match '^(y|yes)$')
+    if ([string]::IsNullOrWhiteSpace($answer)) { return $DefaultYes }
+    return ($answer.Trim() -match '^(y|yes)$')
+}
+
+# copyparty exited 112: its version checker found a security advisory for this
+# version (vc-url and vc-exit in the config). Offers to update and returns
+# $true when there is a newer copyparty to restart with.
+function Invoke-AdvisoryUpdate {
+    $old = Get-VersionTag -Key 'copyparty'
+    $oldText = 'this version'
+    if ($old) { $oldText = $old }
+    Write-Host ''
+    Write-Warn "copyparty stopped itself: $oldText has a known security advisory (details in copyparty's output above, and at https://github.com/9001/copyparty/security/advisories)."
+    if (-not (Test-InteractiveInput)) {
+        Write-Warn 'No console to ask on. Update copyparty by starting partydrop again without -Offline.'
+        return $false
+    }
+    if (Read-YesNo -Prompt 'Download the latest copyparty and restart it? [Y/n]' -DefaultYes $true) {
+        # Saying yes is permission to go online, even with -Offline.
+        $wasOffline = $script:OfflineMode
+        $script:OfflineMode = $false
+        try {
+            Install-ReleaseBinary -Key 'copyparty' -Repo '9001/copyparty' -AssetName 'copyparty.exe' -Dest $script:CpBin
+        }
+        catch {
+            Write-Warn "Update failed: $($_.Exception.Message)"
+        }
+        finally {
+            $script:OfflineMode = $wasOffline
+        }
+        $new = Get-VersionTag -Key 'copyparty'
+        if (-not $new -or $new -eq $old) {
+            Write-Warn "No newer copyparty than $oldText could be downloaded. The fix may not be released yet; check the advisory and try again later."
+            return $false
+        }
+        Write-Info "Updated copyparty $old to $new. Restarting it with the same login and tunnel..."
+        return $true
+    }
+    if ($script:OfflineMode) {
+        Write-Warn 'You started partydrop with -Offline, which skips update checks. Start it again without -Offline to get the fixed copyparty.'
+    }
+    else {
+        Write-Info 'Start partydrop again later. It checks for a newer copyparty on every launch.'
+    }
+    return $false
 }
 
 function Test-InteractiveInput {
@@ -446,6 +490,11 @@ $script:ConfTemplate = @'
 
   rproxy: -1
   xff-hdr: cf-connecting-ip
+
+  # Stop (exit code 112) if this copyparty version has a known security
+  # advisory; the launcher then offers to update.
+  vc-url: https://api.copyparty.eu/advisories
+  vc-exit
 
 [accounts]
   @USERNAME@: @PASSWORD@
@@ -622,8 +671,15 @@ function Invoke-Main {
 
     Push-Location -LiteralPath $script:Cpp
     try {
-        & $script:CpBin -c $script:ConfFile
-        $script:ExitCode = $LASTEXITCODE
+        while ($true) {
+            # On a non-zero exit, copyparty.exe prints "hit enter to exit" and
+            # waits, so the prompt below appears after the user presses Enter.
+            & $script:CpBin -c $script:ConfFile
+            $script:ExitCode = $LASTEXITCODE
+            # 112 is copyparty's vc-exit: a security advisory covers this version.
+            if ($script:ExitCode -ne 112) { break }
+            if (-not (Invoke-AdvisoryUpdate)) { break }
+        }
     }
     finally {
         Pop-Location

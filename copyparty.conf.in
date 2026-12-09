@@ -18,6 +18,11 @@
   rproxy: -1
   xff-hdr: cf-connecting-ip
 
+  # Stop (exit code 112) if this copyparty version has a known security
+  # advisory; the launcher then offers to update.
+  vc-url: https://api.copyparty.eu/advisories
+  vc-exit
+
 [accounts]
   @USERNAME@: @PASSWORD@
 
