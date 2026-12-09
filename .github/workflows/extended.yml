@@ -1,0 +1,225 @@
+# Manual-only: the paths the smoke test doesn't cover. A real Cloudflare quick
+# tunnel (fetched through its public URL), cloudflared cleanup, -r reusing the
+# login, -l refusing a non-loopback address, and -o downloading nothing.
+# Quick tunnels depend on Cloudflare, so this isn't run on every push.
+name: Extended test
+
+on:
+  workflow_dispatch:
+  # GitHub only offers "Run workflow" for files on the default branch, so test
+  # branches (claude/...) run it on push instead.
+  push:
+    branches: ['claude/**']
+
+permissions:
+  contents: read
+
+jobs:
+  unix:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      PARTYDROP_GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Tunnel, reuse, local only, offline
+        run: |
+          set -u
+          fail() { echo "FAIL: $*"; exit 1; }
+
+          # start LOG ARGS...: launch in the background, set $pid
+          start() {
+            log=$1; shift
+            sh ./partydrop.sh -n "$@" </dev/null >"$log" 2>&1 &
+            pid=$!
+          }
+          wait_local() {
+            for i in $(seq 1 90); do
+              curl -sf -o /dev/null http://127.0.0.1:3923/ && return 0
+              kill -0 "$pid" 2>/dev/null || return 1
+              sleep 2
+            done
+            return 1
+          }
+          stop() {
+            pkill -INT -f copyparty-sfx.py || true
+            wait "$pid" || true
+          }
+          field() { sed -n "s/^  $1: *//p" "$2" | head -n 1; }
+
+          echo "::group::Tunnel"
+          start tun.log -t
+          url=""
+          for i in $(seq 1 60); do
+            url=$(field URL tun.log)
+            [ -n "$url" ] && break
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 2
+          done
+          ok=0
+          if [ -n "$url" ]; then
+            for i in $(seq 1 40); do
+              if curl -sf -A Mozilla -o tpage.html "$url/"; then ok=1; break; fi
+              sleep 3
+            done
+          fi
+          stop
+          cat tun.log
+          echo "::endgroup::"
+          [ -n "$url" ] || fail "no tunnel URL in the banner"
+          [ "$ok" = 1 ] || fail "tunnel URL $url never answered"
+          grep -q 'copyparty @ partydrop' tpage.html || fail "tunnel served the wrong page"
+          grep -q "site: $url/" cpp/copyparty.conf || fail "site: line missing from the config"
+          if pgrep -f 'cloudflared tunnel' >/dev/null; then fail "cloudflared still running after stop"; fi
+          cat cpp/versions.txt
+          echo "tunnel OK: $url"
+
+          echo "::group::Reuse login"
+          start a.log -T; wait_local || { cat a.log; fail "run a never answered"; }; stop
+          start b.log -T -r; wait_local || { cat b.log; fail "run b never answered"; }; stop
+          start c.log -T; wait_local || { cat c.log; fail "run c never answered"; }; stop
+          echo "::endgroup::"
+          ua=$(field User a.log); pa=$(field Pass a.log)
+          ub=$(field User b.log); pb=$(field Pass b.log)
+          uc=$(field User c.log)
+          echo "a=$ua b=$ub c=$uc"
+          [ -n "$ua" ] && [ "$ua" = "$ub" ] && [ "$pa" = "$pb" ] || fail "-r did not reuse the login"
+          grep -q 'login reused from the last run' b.log || fail "-r banner missing"
+          [ "$uc" != "$ub" ] || fail "a plain run reused the login"
+          echo "reuse OK"
+
+          echo "::group::Local only"
+          ip=$( (hostname -I 2>/dev/null || true) | awk '{print $1}')
+          [ -n "$ip" ] || ip=$(ipconfig getifaddr en0 2>/dev/null || true)
+          [ -n "$ip" ] || ip=$(ipconfig getifaddr en1 2>/dev/null || true)
+          start l.log -T -l
+          wait_local || { cat l.log; fail "local-only run never answered on 127.0.0.1"; }
+          lan=refused
+          if curl -s -o /dev/null --connect-timeout 5 "http://$ip:3923/"; then lan=answered; fi
+          stop
+          grep -n 'i: ' cpp/copyparty.conf
+          echo "::endgroup::"
+          [ -n "$ip" ] || fail "could not find a non-loopback address to test with"
+          [ "$lan" = refused ] || fail "-l still answered on $ip"
+          echo "local only OK ($ip refused)"
+
+          echo "::group::Offline"
+          start o.log -T -o; wait_local || { cat o.log; fail "offline run never answered"; }; stop
+          cat o.log | head -12
+          echo "::endgroup::"
+          if grep -q '^Downloading' o.log; then fail "-o still downloaded something"; fi
+          echo "offline OK"
+
+  windows:
+    name: windows-latest (${{ matrix.shell }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PARTYDROP_GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Tunnel, reuse, local only, offline
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $null = New-Item -ItemType File -Path empty.txt -Force
+
+          function Start-Pd([string]$Log, [string[]]$Extra) {
+            $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '.\partydrop.ps1', '-NoClipboard') + $Extra
+            $p = Start-Process '${{ matrix.shell }}' -PassThru -ArgumentList $a -RedirectStandardInput empty.txt `
+              -RedirectStandardOutput $Log -RedirectStandardError "$Log.err"
+            $null = $p.Handle
+            return $p
+          }
+          function Wait-Local($p) {
+            for ($i = 0; $i -lt 90; $i++) {
+              try { $null = Invoke-WebRequest -UseBasicParsing -Uri http://127.0.0.1:3923/ -TimeoutSec 5; return $true }
+              catch { if ($p.HasExited) { return $false }; Start-Sleep -Seconds 2 }
+            }
+            return $false
+          }
+          function Stop-Pd($p) {
+            Get-Process copyparty -ErrorAction SilentlyContinue | Stop-Process -Force
+            if (-not $p.WaitForExit(30000)) { Stop-Process -Id $p.Id -Force }
+          }
+          function Get-Field([string]$Name, [string]$Log) {
+            $m = Select-String -Path $Log -Pattern "^\s+${Name}:\s+(\S+)" | Select-Object -First 1
+            if ($m) { return $m.Matches[0].Groups[1].Value } else { return '' }
+          }
+          function Show([string]$Log) { Get-Content $Log, "$Log.err" -ErrorAction SilentlyContinue }
+
+          Write-Host '::group::Tunnel'
+          $p = Start-Pd 'tun.log' @('-Tunnel')
+          $url = ''
+          for ($i = 0; $i -lt 60 -and -not $url; $i++) {
+            $url = Get-Field 'URL' 'tun.log'
+            if ($url -or $p.HasExited) { break }
+            Start-Sleep -Seconds 2
+          }
+          $page = $null
+          if ($url) {
+            for ($i = 0; $i -lt 40; $i++) {
+              try { $page = Invoke-WebRequest -UseBasicParsing -UserAgent Mozilla -Uri "$url/" -TimeoutSec 10; break }
+              catch { Start-Sleep -Seconds 3 }
+            }
+          }
+          Stop-Pd $p
+          Show 'tun.log'
+          Write-Host '::endgroup::'
+          if (-not $url) { throw 'no tunnel URL in the banner' }
+          if (-not $page) { throw "tunnel URL $url never answered" }
+          if ($page.Content -notmatch 'copyparty @ partydrop') { throw 'tunnel served the wrong page' }
+          if (-not (Select-String -Path cpp\copyparty.conf -SimpleMatch "site: $url/" -Quiet)) { throw 'site: line missing from the config' }
+          Start-Sleep -Seconds 2
+          if (Get-Process cloudflared -ErrorAction SilentlyContinue) { throw 'cloudflared still running after stop' }
+          Get-Content cpp\versions.txt
+          Write-Host "tunnel OK: $url"
+
+          Write-Host '::group::Reuse login'
+          foreach ($run in @(@('a.log', @('-NoTunnel')), @('b.log', @('-NoTunnel', '-ReuseLogin')), @('c.log', @('-NoTunnel')))) {
+            $p = Start-Pd $run[0] $run[1]
+            if (-not (Wait-Local $p)) { Show $run[0]; throw "$($run[0]) never answered" }
+            Stop-Pd $p
+          }
+          Write-Host '::endgroup::'
+          $ua = Get-Field 'User' 'a.log'; $pa = Get-Field 'Pass' 'a.log'
+          $ub = Get-Field 'User' 'b.log'; $pb = Get-Field 'Pass' 'b.log'
+          $uc = Get-Field 'User' 'c.log'
+          Write-Host "a=$ua b=$ub c=$uc"
+          if (-not $ua -or $ua -ne $ub -or $pa -ne $pb) { Show 'b.log'; throw '-ReuseLogin did not reuse the login' }
+          if (-not (Select-String -Path b.log -SimpleMatch 'login reused from the last run' -Quiet)) { throw '-ReuseLogin banner missing' }
+          if ($uc -eq $ub) { throw 'a plain run reused the login' }
+          Write-Host 'reuse OK'
+
+          Write-Host '::group::Local only'
+          $ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1).IPAddress
+          $p = Start-Pd 'l.log' @('-NoTunnel', '-LocalOnly')
+          if (-not (Wait-Local $p)) { Show 'l.log'; throw 'local-only run never answered on 127.0.0.1' }
+          $lan = 'refused'
+          try { $null = Invoke-WebRequest -UseBasicParsing -Uri "http://${ip}:3923/" -TimeoutSec 5; $lan = 'answered' } catch { }
+          Stop-Pd $p
+          Select-String -Path cpp\copyparty.conf -Pattern '^\s+i: '
+          Write-Host '::endgroup::'
+          if (-not $ip) { throw 'could not find a non-loopback address to test with' }
+          if ($lan -ne 'refused') { throw "-LocalOnly still answered on $ip" }
+          Write-Host "local only OK ($ip refused)"
+
+          Write-Host '::group::Offline'
+          $p = Start-Pd 'o.log' @('-NoTunnel', '-Offline')
+          if (-not (Wait-Local $p)) { Show 'o.log'; throw 'offline run never answered' }
+          Stop-Pd $p
+          Get-Content o.log -TotalCount 12
+          Write-Host '::endgroup::'
+          if (Select-String -Path o.log -Pattern '^Downloading' -Quiet) { throw '-Offline still downloaded something' }
+          Write-Host 'offline OK'

@@ -43,7 +43,9 @@ jobs:
 
       - name: State stayed inside cpp/
         run: |
-          test -f cpp/state/copyparty/cert.pem
+          # Salt files are written during startup, before copyparty listens, so they
+          # are there even if the test stops copyparty right after the first page.
+          test -f cpp/state/copyparty/ah-salt.txt
           test -f cpp/versions.txt && cat cpp/versions.txt
           for d in "$HOME/.config/copyparty" "$HOME/Library/Preferences/copyparty"; do
             if [ -e "$d" ]; then echo "copyparty wrote to $d"; exit 1; fi
@@ -97,7 +99,8 @@ jobs:
       - name: State stayed inside cpp\
         shell: pwsh
         run: |
-          if (-not (Test-Path cpp\state\copyparty\cert.pem)) { throw 'no state in cpp\state' }
+          # Salt files are written during startup, before copyparty listens.
+          if (-not (Test-Path cpp\state\copyparty\ah-salt.txt)) { throw 'no state in cpp\state' }
           Get-Content cpp\versions.txt
           if (Test-Path "$env:APPDATA\copyparty") { throw 'copyparty wrote to %APPDATA%' }
           if (Get-ChildItem $env:TEMP -Filter '_MEI*' -ErrorAction SilentlyContinue) { throw 'PyInstaller unpacked into %TEMP%' }
