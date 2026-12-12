@@ -204,6 +204,8 @@ The first launch downloads copyparty again, because the old script never recorde
 
 The tunnel fails twice: the last lines of `cpp/cf.log` are printed. Quick tunnels are a free Cloudflare service and sometimes just say no; wait a minute and try again, or answer `y` to run without the tunnel.
 
+"curl failed (could not write the download into .../cpp/tmp ...)": curl couldn't save files inside partydrop's folder. Check free space and permissions first. If both look fine, a security policy is the likely cause: some AppArmor and SELinux setups stop programs like curl from writing into folders such as `~/bin`. Moving partydrop into an ordinary folder is the easy fix. partydrop also tries `wget` when curl fails, if it's installed.
+
 `-l` on a machine with IPv6 turned off: partydrop only binds `::1` when it can, so this works with `127.0.0.1` alone.
 
 Moved the folder, or upgraded your system Python: the venv notices it's broken and rebuilds itself on the next launch.
