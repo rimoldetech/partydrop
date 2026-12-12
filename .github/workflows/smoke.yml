@@ -327,6 +327,9 @@ jobs:
             if ($text -notmatch 'Error:') { Fail "$extra gave no error" }
           }
           Write-Host '::endgroup::'
+          # The runner ends the step with exit $LASTEXITCODE, which the last
+          # refusal left at 1.
+          $global:LASTEXITCODE = 0
 
       - name: Self-update against a fake GitHub
         shell: pwsh
@@ -396,6 +399,7 @@ jobs:
           Stop-Process -Id $fake.Id -Force -ErrorAction SilentlyContinue
           Copy-Item $orig partydrop.ps1 -Force
           Remove-Item cpp\partydrop.ps1.old -Force
+          $global:LASTEXITCODE = 0
 
       - name: Advisory stop (copyparty's test feed flags every version)
         shell: pwsh

@@ -1,5 +1,21 @@
 # Changes
 
+2026.12.11 - 1.3.0, share another folder, self-update
+
+* New flag to share a folder other than the script's: `-d DIR` / `-Path DIR`. The script and `cpp/` stay put, and the folder goes into copyparty.conf as a full path. Without the flag, partydrop shares the script's folder exactly as before
+* `cpp/` and the launchers are only hidden when they sit inside the shared folder, at their place in it (`[/cpp]` by default, `[/sub/folder/cpp]` when the share is a parent). Sharing a folder elsewhere leaves them out entirely, so there are no nested volumes and no casefold warning from copyparty on Windows and macOS
+* `-d` / `-Path` refuses `cpp/` and anything inside it, anything that isn't a folder, and paths copyparty can't read back from its config: "  #" (a comment to copyparty), `${` (a placeholder to copyparty) or trailing whitespace
+* `[/cpp]` moved from `copyparty.conf.in` into the generated mask lines, and the root volume's path is a new `@SHARE@` placeholder (`..`, as before, for the script's folder)
+* partydrop checks its own latest release on every launch, the same way it checks copyparty and cloudflared, and asks "Update partydrop.sh now? [Y/n]" when there's a newer one, with a link to what changed. Pre-releases are never offered, and a release candidate is offered its final release
+* New flag to update without asking: `-u` / `-Update`. With no terminal and no `-u` / `-Update`, partydrop says an update is out and carries on. `-o` / `-Offline` skips the check and can't be combined with `-u` / `-Update`
+* The update is checked against GitHub's SHA256 and the version inside the file is checked against the release tag. The old script is kept as `cpp/partydrop.sh.old` or `cpp/partydrop.ps1.old`, and the new one starts right away with the same flags (`-d` / `-Path` as a full path). Any failure leaves the script as it was
+* Linux and macOS: the new script is written next to the old one and moved over it, so the running shell keeps reading the old file, then started with `exec`. Windows: the script is overwritten in place (PowerShell reads it whole before running it) and run again in the same session, so the execution policy it started under carries over
+* Smoke test: `-d` / `-Path` to a folder outside (with a space in its name), to the parent, and the refusals, checking that `cpp/copyparty.conf` and the launchers are never served, even to the admin login. Self-update against a fake GitHub on all three OSes: no terminal, a checksum mismatch, and a real update that keeps `-d` / `-Path` and `-r` / `-ReuseLogin` across the restart
+* New `tools/fake_github_api.py`, which serves a folder as a stand-in for the GitHub API (as JSON, which PowerShell needs) for the smoke test and for testing by hand
+* README: sections on sharing a folder elsewhere and on updating partydrop, both new flags in the table, and a note that `-P` is ambiguous in PowerShell now
+
+Reasons for changes: having `cpp/`, with the login in it, inside the shared folder was the one weak spot left, since copyparty can't fully hide a nested folder on a case-insensitive filesystem. And the only way to know about a new partydrop was to go and look.
+
 2026.12.11 - 1.2.0, login on the clipboard, reusable login, custom settings, advisory check
 
 * The login (`URL:` with the tunnel, `User:`, `Pass:`) is copied to the clipboard at startup, and the box says when it worked
