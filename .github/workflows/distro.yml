@@ -1,0 +1,80 @@
+# Manual-only: partydrop.sh on a spread of Linux distros, each in its own
+# container with only the packages listed below. Covers the Python paths
+# (system Python, Debian/Ubuntu without python3-venv, no Python at all) and
+# curl versus BusyBox wget.
+name: Distro test
+
+on:
+  workflow_dispatch:
+  # GitHub only offers "Run workflow" for files on the default branch, so test
+  # branches (claude/...) run it on push instead.
+  push:
+    branches: ['claude/**']
+
+permissions:
+  contents: read
+
+jobs:
+  distro:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: openSUSE Tumbleweed
+            image: opensuse/tumbleweed
+            setup: zypper -n --quiet in curl tar gzip python3
+          - name: Fedora
+            image: fedora:latest
+            setup: dnf -y -q install curl tar gzip python3
+          - name: Arch
+            image: archlinux:latest
+            setup: pacman -Sy --noconfirm --quiet curl tar gzip python
+          - name: Debian with python3-venv
+            image: debian:stable-slim
+            setup: apt-get update -qq && apt-get install -y -qq curl ca-certificates python3 python3-venv >/dev/null
+          - name: Ubuntu without python3-venv
+            image: ubuntu:latest
+            setup: apt-get update -qq && apt-get install -y -qq curl ca-certificates python3 >/dev/null
+          - name: Alpine, BusyBox only, no Python
+            image: alpine:latest
+            setup: 'true'
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 15
+    env:
+      PARTYDROP_GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Install the listed packages
+        shell: sh
+        run: ${{ matrix.setup }}
+
+      - uses: actions/checkout@v6
+
+      - name: Start partydrop and fetch the front page
+        shell: sh
+        run: |
+          for c in curl wget python3; do printf '%-8s %s\n' "$c" "$(command -v "$c" || echo none)"; done
+          curl --version 2>/dev/null | head -n 1 || true
+          sh ./partydrop.sh -T -n </dev/null >out.log 2>&1 &
+          pid=$!
+          ok=0
+          i=0
+          while [ "$i" -lt 150 ]; do
+            if command -v curl >/dev/null 2>&1; then
+              curl -sf -o page.html http://127.0.0.1:3923/ 2>/dev/null && { ok=1; break; }
+            else
+              wget -q -O page.html http://127.0.0.1:3923/ 2>/dev/null && { ok=1; break; }
+            fi
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 2
+            i=$((i + 1))
+          done
+          cat out.log
+          [ "$ok" = 1 ] || { echo "FAIL: copyparty never answered"; exit 1; }
+          echo "--- versions.txt"
+          cat cpp/versions.txt
+          echo "--- python used for the venv"
+          sed -n 's/^home = //p' cpp/venv/pyvenv.cfg
+          if [ -d "$HOME/.cache" ] && ls -d "$HOME"/.cache/pe-copyparty* 2>/dev/null; then echo "FAIL: sfx unpacked outside cpp/"; exit 1; fi
+          echo "OK"
