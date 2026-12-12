@@ -13,7 +13,7 @@ partydrop is a launch-it-when-you-need-it tool. Every launch makes a new login, 
 - Downloads copyparty and cloudflared into a `cpp/` folder next to the script, checks for new releases on every launch, and verifies each download against the SHA256 GitHub publishes for it.
 - Generates a fresh login every launch: a username of `admin_` plus six random lowercase letters or digits, and a 20-character password. copyparty's `usernames` option is on, so a login has to match both.
 - Shares the script's folder (and everything under it) with that login. The `cpp/` folder and the launcher scripts themselves are hidden from the web UI.
-- Optionally starts a Cloudflare quick tunnel, so people outside your network get a `https://something.trycloudflare.com` link. No Cloudflare account needed.
+- Optionally starts a Cloudflare quick tunnel, so people outside your network get a `https://something.trycloudflare.com` link. No Cloudflare account needed, but Cloudflare's terms apply (see [Cloudflare Tunnel](#cloudflare-tunnel)).
 - Keeps everything copyparty, cloudflared, Python and pip write inside `cpp/`. Nothing lands in your AppData, `~/.config`, `~/Library` or temp folders.
 
 ## WARNING
@@ -144,6 +144,14 @@ Take it back out when you're done, or every launch will stop right away.
 
 If copyparty can't reach the feed, it logs that and keeps running.
 
+## Cloudflare Tunnel
+
+The tunnel is one of Cloudflare's free quick tunnels, run by Cloudflare's own `cloudflared`, which partydrop downloads from [Cloudflare's releases](https://github.com/cloudflare/cloudflared/releases) and runs as it is. No Cloudflare account is involved.
+
+Starting a tunnel means agreeing to Cloudflare's [Website and Online Services Terms of Use](https://www.cloudflare.com/website-terms/), which cover services like quick tunnels that you use without an account. Read them before you pass `-t` / `-Tunnel` or answer yes to the tunnel question. partydrop shows the same notice, with the link, every time it's about to start a tunnel, and in `-h` / `-Help`.
+
+Quick tunnels come with no uptime guarantee, Cloudflare can rate-limit them (the "429" message in [Troubleshooting](#troubleshooting)), and its startup message says it may investigate how they're used. That's fine for a quick transfer, and one more reason partydrop isn't for permanent setups. For a tunnel that has to stay up, use a named tunnel on your own Cloudflare account; partydrop doesn't set those up.
+
 ## Your own copyparty settings
 
 copyparty can do a lot more than partydrop turns on: search, more accounts, extra folders shared from elsewhere, and so on. Those go in `cpp/custom.conf`.
@@ -159,6 +167,8 @@ Every option is in copyparty's [example config](https://github.com/9001/copypart
 You can add global options, accounts and volumes, and a global option partydrop already sets, like `name`, takes your value instead. You can't take away what partydrop sets up: the shared folder at `/` and the hidden `cpp/` folder stay. Relative paths start from `cpp/`.
 
 Deleting `custom.conf` gets you a fresh one with the header on the next launch.
+
+If you add accounts, give them their own volumes rather than access to `/`. On Windows and macOS, copyparty warns at startup about "nested volumes on a casefolding filesystem": with case-insensitive file names, it can't fully guarantee that someone with access to `/` can't reach a hidden subfolder by changing letter case. Only the partydrop login can see `/` by default, and it can see everything anyway, so there's no risk out of the box. An extra account with access to `/`, though, could possibly reach `cpp/copyparty.conf`, which holds the partydrop login.
 
 ## What's in cpp/
 
@@ -210,8 +220,14 @@ The tunnel fails twice: the last lines of `cpp/cf.log` are printed. Quick tunnel
 
 Moved the folder, or upgraded your system Python: the venv notices it's broken and rebuilds itself on the next launch.
 
-## License
+## License, credits and trademarks
 
-MIT. See `LICENSE`. copyparty and cloudflared are downloaded from their own releases and keep their own licenses.
+partydrop is MIT licensed. See `LICENSE`.
+
+partydrop is an independent project. It isn't affiliated with, endorsed by or sponsored by Cloudflare, Inc. or the copyparty project.
+
+[copyparty](https://github.com/9001/copyparty) is made by 9001 (ed) and released under the MIT license. Every file-sharing feature you get from partydrop is copyparty's work; partydrop downloads it unmodified from [copyparty's releases](https://github.com/9001/copyparty/releases) and sets it up.
+
+`cloudflared` is Cloudflare's software, released under the Apache 2.0 license, and downloaded unmodified from [Cloudflare's releases](https://github.com/cloudflare/cloudflared/releases). Cloudflare and Cloudflare Tunnel are trademarks or registered trademarks of Cloudflare, Inc. They're used here only to say what partydrop works with.
 
 Now partydrop is running, serving its folder on your LAN (and through the tunnel if you asked for one), with everything it touched sitting in `cpp/`. Ctrl+C when you're done.

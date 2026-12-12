@@ -1,6 +1,6 @@
 # Changes
 
-2026.12.08 - 1.2.0, login on the clipboard, reusable login, custom settings, advisory check
+2026.12.11 - 1.2.0, login on the clipboard, reusable login, custom settings, advisory check
 
 * The login (`URL:` with the tunnel, `User:`, `Pass:`) is copied to the clipboard at startup, and the box says when it worked
 * Windows: Set-Clipboard, falling back to clip.exe
@@ -16,6 +16,8 @@
 * Tunnel: the URL is shown once cloudflared has actually connected (up to 15 seconds, then shown anyway with a note), so the link works when you hand it out. Cloudflare's newer refusal message and its 429 rate limit are recognised, with a plain explanation for the rate limit
 * Linux and macOS: downloads try every downloader that's installed (wget, then curl) instead of only the first, and a failure now says what went wrong (a write error into `cpp/tmp`, DNS, a server error, TLS) instead of always "could not reach the GitHub API". Found on openSUSE Tumbleweed, where curl couldn't write into a folder under `~/bin`
 * Standalone Python moved from 3.13 to 3.15
+* Both launchers say, with a link, that starting a Cloudflare tunnel means agreeing to Cloudflare's terms: before the tunnel question, when `-t` / `-Tunnel` skips it, and in the help
+* README: new Cloudflare Tunnel section (terms, no uptime guarantee, rate limits), a note on extra accounts and copyparty's case-insensitive filesystem warning, and a License, credits and trademarks section crediting copyparty and making clear partydrop isn't affiliated with Cloudflare or copyparty
 * Release workflow accepts pre-release tags like `v1.2.0-rc1`: notes come from the 1.2.0 entry, the GitHub release has to be marked as a pre-release, and the attached scripts have the full version stamped in, so their banner says 1.2.0-rc1
 * README: flags table headed by script and OS, with an example for each, and a warning that `-T` means `-Tunnel` in PowerShell
 

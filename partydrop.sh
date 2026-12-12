@@ -37,7 +37,10 @@ usage() {
         "  -o        offline: skip update checks, use what is already in cpp/" \
         "  -n        do not copy the login to the clipboard" \
         "  -r        reuse the username and password from the last run" \
-        "  -h        show this help"
+        "  -h        show this help" \
+        "" \
+        "The tunnel is a Cloudflare quick tunnel. Starting one means agreeing to" \
+        "Cloudflare's terms: https://www.cloudflare.com/website-terms/"
 }
 
 if [ -t 1 ]; then
@@ -860,6 +863,10 @@ handle_advisory_exit() {
     return 1
 }
 
+tunnel_terms() {
+    info "The tunnel is a Cloudflare quick tunnel. Starting one means agreeing to Cloudflare's terms: https://www.cloudflare.com/website-terms/"
+}
+
 # --------------------------------------------------------------------------
 # Main
 # --------------------------------------------------------------------------
@@ -869,6 +876,7 @@ ensure_venv
 
 if [ "$tunnel" = ask ]; then
     if [ -t 0 ]; then
+        tunnel_terms
         if ask_yes_no "Launch Cloudflare Tunnel? [y/N]" n; then tunnel=yes; else tunnel=no; fi
     else
         tunnel=no
@@ -877,6 +885,8 @@ if [ "$tunnel" = ask ]; then
 fi
 
 if [ "$tunnel" = yes ]; then
+    # Asked about it above already, unless -t skipped the question.
+    if [ "$seen_t" -eq 1 ]; then tunnel_terms; fi
     ensure_cloudflared
     if ! start_tunnel; then
         if [ -t 0 ] && ask_yes_no "Tunnel failed. Run without it? [y/N]" n; then
