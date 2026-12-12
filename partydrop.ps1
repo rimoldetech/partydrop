@@ -77,6 +77,9 @@ optionally through a Cloudflare quick tunnel.
   -NoClipboard do not copy the login to the clipboard
   -ReuseLogin  reuse the username and password from the last run
   -Help        show this help
+
+The tunnel is a Cloudflare quick tunnel. Starting one means agreeing to
+Cloudflare's terms: https://www.cloudflare.com/website-terms/
 "@
     exit 0
 }
@@ -403,6 +406,10 @@ function Read-SavedLogin {
     return $false
 }
 
+function Write-TunnelTerm {
+    Write-Info "The tunnel is a Cloudflare quick tunnel. Starting one means agreeing to Cloudflare's terms: https://www.cloudflare.com/website-terms/"
+}
+
 function Read-YesNo([string]$Prompt, [bool]$DefaultYes = $false) {
     $answer = Read-Host -Prompt $Prompt
     if ([string]::IsNullOrWhiteSpace($answer)) { return $DefaultYes }
@@ -659,6 +666,7 @@ function Invoke-Main {
     $useTunnel = $Tunnel.IsPresent
     if (-not $Tunnel -and -not $NoTunnel) {
         if (Test-InteractiveInput) {
+            Write-TunnelTerm
             $useTunnel = Read-YesNo -Prompt 'Launch Cloudflare Tunnel? [y/N]'
         }
         else {
@@ -667,6 +675,8 @@ function Invoke-Main {
     }
 
     if ($useTunnel) {
+        # Asked about it above already, unless -Tunnel skipped the question.
+        if ($Tunnel) { Write-TunnelTerm }
         Install-ReleaseBinary -Key 'cloudflared' -Repo 'cloudflare/cloudflared' -AssetName 'cloudflared-windows-amd64.exe' -Dest $script:CfBin
         $script:TunnelUrl = Open-Tunnel
         if (-not $script:TunnelUrl) {
