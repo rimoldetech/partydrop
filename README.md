@@ -32,7 +32,7 @@ Windows:
 Linux and macOS:
 
 - Any POSIX `sh`. Bash, dash, zsh-as-sh and BusyBox all work.
-- `curl` or `wget`
+- `wget` or `curl`. partydrop uses wget when it's there and falls back to curl, and the other way round if the first one fails.
 - `sha256sum`, `shasum` or `openssl` (macOS has `shasum` and `openssl` already)
 - `tar` and `gzip`
 - Python 3.10 or newer is used if you have it. If you don't, partydrop downloads a standalone Python into `cpp/python`, so this one is optional.
@@ -204,7 +204,7 @@ The first launch downloads copyparty again, because the old script never recorde
 
 The tunnel fails twice: the last lines of `cpp/cf.log` are printed. Quick tunnels are a free Cloudflare service and sometimes just say no; wait a minute and try again, or answer `y` to run without the tunnel.
 
-"curl failed (could not write the download into .../cpp/tmp ...)": curl couldn't save files inside partydrop's folder. Check free space and permissions first. If both look fine, a security policy is the likely cause: some AppArmor and SELinux setups stop programs like curl from writing into folders such as `~/bin`. Moving partydrop into an ordinary folder is the easy fix. partydrop also tries `wget` when curl fails, if it's installed.
+"curl failed (could not write the download into .../cpp/tmp ...)": curl couldn't save files inside partydrop's folder. Check free space and permissions first. If both look fine, a security policy is the likely cause: some AppArmor and SELinux setups stop programs like curl from writing into folders such as `~/bin`. Moving partydrop into an ordinary folder is the easy fix. partydrop tries wget first anyway and only falls back to curl, so this only shows up when wget is missing or failed too.
 
 `-l` on a machine with IPv6 turned off: partydrop only binds `::1` when it can, so this works with `127.0.0.1` alone.
 

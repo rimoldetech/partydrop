@@ -105,12 +105,19 @@ missing=""
 for c in uname mktemp sed tr dd tar gzip chmod mv rm mkdir sleep cat tail dirname basename; do
     command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
 done
-# Every downloader that's installed, in order of preference. fetch() falls
-# back to the next one when one fails.
+# Every downloader that's installed, in order of preference: wget, then curl.
+# fetch() falls back to the next one when one fails. macOS has no wget out of
+# the box, so it uses curl.
 fetchers=""
-if command -v curl >/dev/null 2>&1; then fetchers=curl; fi
-if command -v wget >/dev/null 2>&1; then fetchers="$fetchers wget"; fi
-if [ -z "$fetchers" ]; then missing="$missing curl-or-wget"; fi
+if command -v wget >/dev/null 2>&1; then fetchers=wget; fi
+if command -v curl >/dev/null 2>&1; then fetchers="$fetchers curl"; fi
+if [ -z "$fetchers" ]; then missing="$missing wget-or-curl"; fi
+# GNU wget (and wget2) retry 20 times by default; -t 3 keeps a bad connection
+# from stalling for minutes. BusyBox wget has no -t and doesn't retry anyway.
+wget_gnu=0
+case $(wget --version 2>/dev/null) in
+    *"GNU Wget"*) wget_gnu=1 ;;
+esac
 if command -v sha256sum >/dev/null 2>&1; then
     hasher=sha256sum
 elif command -v shasum >/dev/null 2>&1; then
@@ -183,11 +190,13 @@ fetch_with() {
             fi
             ;;
         wget)
-            if [ -n "${4:-}" ]; then
-                wget -q -T 15 --header "Authorization: Bearer $4" -O "$3" "$2" || fetch_rc=$?
-            else
-                wget -q -T 15 -O "$3" "$2" || fetch_rc=$?
-            fi
+            # Positional parameters hold the options, since POSIX sh has no
+            # arrays; the url, dest and token are saved first.
+            fw_url=$2 fw_dest=$3 fw_token=${4:-}
+            set -- -q -T 15
+            if [ "$wget_gnu" -eq 1 ]; then set -- "$@" -t 3; fi
+            if [ -n "$fw_token" ]; then set -- "$@" --header "Authorization: Bearer $fw_token"; fi
+            wget "$@" -O "$fw_dest" "$fw_url" || fetch_rc=$?
             ;;
     esac
     [ "$fetch_rc" -eq 0 ]
@@ -207,7 +216,7 @@ fetch_reason() {
 }
 
 # fetch url dest [token]
-# Tries each downloader in turn. On failure, fetch_err says what went wrong
+# Tries each downloader in turn (wget first, then curl). On failure, fetch_err says what went wrong
 # with each one.
 fetch() {
     fetch_err=""
