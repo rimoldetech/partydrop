@@ -12,29 +12,30 @@ A checklist for keeping partydrop working, meant to be run every couple of month
 
 1. Run the workflows from the Actions tab, each with its "Run workflow" button. A green run of all four already covers most of the list below.
     - Lint: shellcheck, checkbashisms, PSScriptAnalyzer and the template check.
-    - Smoke test: the real latest copyparty on Linux, macOS and Windows (PowerShell 5.1 and 7), including the advisory stop.
+    - Smoke test: the real latest copyparty on Linux, macOS and Windows (PowerShell 5.1 and 7), including sharing another folder (`-d` / `-Path`), what stays hidden, self-update against a fake GitHub, and the advisory stop.
     - Extended test: a real Cloudflare tunnel, `-r`, `-l` and `-o` on the same four. A Cloudflare 429 skips the tunnel part.
     - Distro test: `partydrop.sh` in plain openSUSE Tumbleweed, Fedora, Arch, Debian, Ubuntu (without `python3-venv`) and Alpine (BusyBox only, no Python) containers.
     - If one is red, the log says which step. Start there.
 
 2. Check copyparty's config options still exist. Every option in `copyparty.conf.in` has to still be accepted: `p`, `i`, `crt-dir`, `dbpath`, `hist`, `ses-db`, `shr-db`, `name`, `shr`, `gsel`, `ui-filesz`, `snap-drop`, `usernames`, `site`, `rproxy`, `xff-hdr`.
-    - Run `python3 cpp/copyparty-sfx.py --help | grep -e '--snap-drop'` (and so on) against a fresh download, or skim the release notes since the last check for "renamed" and "removed".
+    - Run `python3 pdd/copyparty-sfx.py --help | grep -e '--snap-drop'` (and so on) against a fresh download, or skim the release notes since the last check for "renamed" and "removed".
     - If one changed, edit `copyparty.conf.in`, copy the change into the embedded templates in both launchers, and run `sh tools/check-template.sh`.
     - Also check the `% file` include syntax still works, since that's how `copyparty.conf` pulls in `custom.conf`: `grep -n 'startswith("% ")' copyparty/authsrv.py` in the copyparty repo.
     - And that the example config `custom.conf.in` links to, `docs/example.conf`, is still there.
+    - And that copyparty still reads a config line the way `conf_safe` (sh) and `Test-ConfigSafe` (PowerShell) assume when they check a `-d` / `-Path` folder: a comment starts at two spaces and a `#` (`grep -n 'split("  #")' copyparty/authsrv.py`), and `${` in a volume path is a placeholder (`grep -n '_map_volume_idp' copyparty/authsrv.py`). If copyparty changes either, change both functions to match.
 
 2.5. Check copyparty's version checker still works the way both launchers expect:
     - `--vc-url` and `--vc-exit` still exist, and `--vc-exit` still exits with code 112 (`grep -n '112' copyparty/svchub.py` in the copyparty repo). Both launchers treat 112 as "a security advisory covers this version".
     - The 3-hour minimum for `api.copyparty.eu` (`grep -n 'vc-age too low' copyparty/svchub.py`). If it changed, update the comment in `copyparty.conf.in` and the README.
     - `copyparty.exe` still waits for Enter after a non-zero exit (`confirm()` in `scripts/pyinstaller/loader.py`). The README mentions it.
-    - Whether Windows still loses the 112. As of copyparty 1.20.29, `--sig-thr` is forced on for Windows, so `shutdown()` and its `sys.exit(112)` run on a side thread and the process exits 0. `partydrop.ps1` works around it with `Test-AdvisoryHit`, which re-checks `cpp\state\copyparty\vuln_advisory.json` the way `check_ver()` in `copyparty/svchub.py` does. If copyparty fixes the bug, the workaround is harmless and can stay. If the cache file's name or format changes, update `Test-AdvisoryHit` to match.
-    - To try the whole flow, put `vc-url: https://api.copyparty.eu/advisories-test` under `[global]` in `cpp/custom.conf` and launch.
+    - Whether Windows still loses the 112. As of copyparty 1.20.29, `--sig-thr` is forced on for Windows, so `shutdown()` and its `sys.exit(112)` run on a side thread and the process exits 0. `partydrop.ps1` works around it with `Test-AdvisoryHit`, which re-checks `pdd\state\copyparty\vuln_advisory.json` the way `check_ver()` in `copyparty/svchub.py` does. If copyparty fixes the bug, the workaround is harmless and can stay. If the cache file's name or format changes, update `Test-AdvisoryHit` to match.
+    - To try the whole flow, put `vc-url: https://api.copyparty.eu/advisories-test` under `[global]` in `pdd/custom.conf` and launch.
 
 2.6. Check `copyparty-sfx.py` still honors `PRTY_XD` for where it unpacks (`grep -n PRTY_XD scripts/sfx.py` in the copyparty repo). Without it, the sfx unpacks to `~/.cache`. The smoke test checks both places.
 
-3. Check copyparty still honors `XDG_CONFIG_HOME` first on every OS, since that's what keeps its state in `cpp/state`.
+3. Check copyparty still honors `XDG_CONFIG_HOME` first on every OS, since that's what keeps its state in `pdd/state`.
     - In the copyparty repo: `grep -n 'XDG_CONFIG_HOME' copyparty/__main__.py`. The check should still come before the `win32` and `darwin` branches.
-    - The smoke test's "State stayed inside cpp" step catches this too.
+    - The smoke test's "State stayed inside pdd" step catches this too.
 
 4. Check copyparty's release assets are still named `copyparty.exe` and `copyparty-sfx.py`, and that the API still lists a `digest` for them:
     - `curl -s https://api.github.com/repos/9001/copyparty/releases/latest | grep -e '"name"' -e '"digest"'`
@@ -58,10 +59,10 @@ A checklist for keeping partydrop working, meant to be run every couple of month
 
 partydrop never updates the standalone Python on its own; it only replaces it when the venv breaks. To force a fresh one:
 
-1. Delete `cpp/python` and `cpp/venv`.
+1. Delete `pdd/python` and `pdd/venv`.
 2. Run partydrop. It downloads the current build and rebuilds the venv.
 
-To force copyparty or cloudflared to download again, delete its line from `cpp/versions.txt` (or delete the binary).
+To force copyparty or cloudflared to download again, delete its line from `pdd/versions.txt` (or delete the binary).
 
 ## Linting locally
 
@@ -76,11 +77,11 @@ All four should come back clean. The Lint workflow runs the same thing on every 
 
 `PARTYDROP_API_BASE` points the release checks at any server that answers `/repos/<owner>/<repo>/releases/latest` with GitHub-shaped JSON. Downloads come from each asset's `browser_download_url`, so that server can hand out its own files too. That makes it easy to test the update, digest-mismatch and offline paths:
 
-1. Make a folder with `repos/9001/copyparty/releases/latest` (a JSON file) and the files it points to.
-2. Serve it: `python3 -m http.server 8765 --bind 127.0.0.1`
-3. Run `PARTYDROP_API_BASE=http://127.0.0.1:8765 sh partydrop.sh -T`
+1. Make a folder with `repos/9001/copyparty/releases/latest` (a JSON file) and the files it points to. For partydrop's own update, add `repos/rimoldetech/partydrop/releases/latest` with a `partydrop.sh` or `partydrop.ps1` asset, and a copy of the script with its version line changed to match the tag.
+2. Serve it: `python3 tools/fake_github_api.py FOLDER 8765`. It sends `releases/latest` as JSON, which PowerShell needs; `python3 -m http.server` works for `partydrop.sh` alone.
+3. Run `PARTYDROP_API_BASE=http://127.0.0.1:8765 sh partydrop.sh -T` (or set `$env:PARTYDROP_API_BASE` and run `partydrop.ps1 -NoTunnel`).
 
-Change the `tag_name` to test an update, or the `digest` to test a mismatch.
+Change the `tag_name` to test an update, or the `digest` to test a mismatch. The smoke test does exactly this for self-update; its "Self-update against a fake GitHub" steps are a working example.
 
 ## Releasing
 
@@ -96,6 +97,8 @@ The Release workflow does the packaging and the notes. You create the release, i
 The workflow stops before touching anything if the release doesn't exist, if either script's version doesn't match the tag, if `changes.md` has no entry for it, if the release's pre-release box doesn't match the tag, or if the embedded templates have drifted. Running it again on the same tag replaces the zip, the scripts and the notes, so a fix is just a re-run.
 
 The loose scripts keep the same names every release, on purpose: `releases/latest/download/partydrop.sh` and `.ps1` always resolve to the newest final release, and the README points people there. GitHub's "latest" skips pre-releases, so a release candidate never lands there.
+
+Self-update depends on those loose scripts too. Every copy of partydrop out there looks for an asset named exactly `partydrop.sh` or `partydrop.ps1` on the latest release, checks it against the SHA256 GitHub lists for it, and only installs it if its `PD_VERSION=` / `$PdVersion = '...'` line matches the tag. So don't rename the loose scripts, don't change the form of those version lines, and don't publish a final release without the Release workflow having attached the scripts. A final release with no scripts attached gets a "has no partydrop.sh attached" warning on every launch until they're there.
 
 ### Release candidates
 

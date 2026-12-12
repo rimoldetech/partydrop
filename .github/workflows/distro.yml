@@ -73,8 +73,8 @@ jobs:
           cat out.log
           [ "$ok" = 1 ] || { echo "FAIL: copyparty never answered"; exit 1; }
           echo "--- versions.txt"
-          cat cpp/versions.txt
+          cat pdd/versions.txt
           echo "--- python used for the venv"
-          sed -n 's/^home = //p' cpp/venv/pyvenv.cfg
-          if [ -d "$HOME/.cache" ] && ls -d "$HOME"/.cache/pe-copyparty* 2>/dev/null; then echo "FAIL: sfx unpacked outside cpp/"; exit 1; fi
+          sed -n 's/^home = //p' pdd/venv/pyvenv.cfg
+          if [ -d "$HOME/.cache" ] && ls -d "$HOME"/.cache/pe-copyparty* 2>/dev/null; then echo "FAIL: sfx unpacked outside pdd/"; exit 1; fi
           echo "OK"

@@ -8,11 +8,11 @@
 # such as [/music]. Lines without one land in whatever section came last.
 #
 # You can add global options, accounts and volumes. You cannot take away what
-# partydrop sets up (the shared folder at /, the hidden cpp folder). A global
+# partydrop sets up (the shared folder at /, the hidden pdd folder). A global
 # option partydrop already sets, such as name, takes the value from here,
 # since this file comes later.
 #
-# Relative paths start from the cpp folder. Every option is listed in
+# Relative paths start from the pdd folder. Every option is listed in
 # https://github.com/9001/copyparty/blob/hovudstraum/docs/example.conf
 #
 # Examples (remove the leading # to use one):

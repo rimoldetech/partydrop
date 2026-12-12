@@ -74,18 +74,18 @@ jobs:
           fi
           stop
           cat tun.log
-          echo "--- cpp/cf.log"
-          cat cpp/cf.log || true
+          echo "--- pdd/cf.log"
+          cat pdd/cf.log || true
           echo "::endgroup::"
-          if [ -z "$url" ] && grep -q 'status 429' cpp/cf.log; then
+          if [ -z "$url" ] && grep -q 'status 429' pdd/cf.log; then
             echo "::warning::Cloudflare rate-limited quick tunnels from this runner (429); tunnel checks skipped"
           else
           [ -n "$url" ] || fail "no tunnel URL in the banner"
           [ "$ok" = 1 ] || fail "tunnel URL $url never answered"
           grep -q 'copyparty @ partydrop' tpage.html || fail "tunnel served the wrong page"
-          grep -q "site: $url/" cpp/copyparty.conf || fail "site: line missing from the config"
+          grep -q "site: $url/" pdd/copyparty.conf || fail "site: line missing from the config"
           if pgrep -f 'cloudflared tunnel' >/dev/null; then fail "cloudflared still running after stop"; fi
-          cat cpp/versions.txt
+          cat pdd/versions.txt
           echo "tunnel OK: $url"
           fi
 
@@ -112,7 +112,7 @@ jobs:
           lan=refused
           if curl -s -o /dev/null --connect-timeout 5 "http://$ip:3923/"; then lan=answered; fi
           stop
-          grep -n 'i: ' cpp/copyparty.conf
+          grep -n 'i: ' pdd/copyparty.conf
           echo "::endgroup::"
           [ -n "$ip" ] || fail "could not find a non-loopback address to test with"
           [ "$lan" = refused ] || fail "-l still answered on $ip"
@@ -185,19 +185,19 @@ jobs:
           }
           Stop-Pd $p
           Show 'tun.log'
-          Write-Host '--- cpp\cf.log'
-          Get-Content cpp\cf.log -ErrorAction SilentlyContinue
+          Write-Host '--- pdd\cf.log'
+          Get-Content pdd\cf.log -ErrorAction SilentlyContinue
           Write-Host '::endgroup::'
-          if (-not $url -and (Select-String -Path cpp\cf.log -SimpleMatch 'status 429' -Quiet)) {
+          if (-not $url -and (Select-String -Path pdd\cf.log -SimpleMatch 'status 429' -Quiet)) {
             Write-Host "::warning::Cloudflare rate-limited quick tunnels from this runner (429); tunnel checks skipped"
           } else {
           if (-not $url) { throw 'no tunnel URL in the banner' }
           if (-not $page) { throw "tunnel URL $url never answered" }
           if ($page.Content -notmatch 'copyparty @ partydrop') { throw 'tunnel served the wrong page' }
-          if (-not (Select-String -Path cpp\copyparty.conf -SimpleMatch "site: $url/" -Quiet)) { throw 'site: line missing from the config' }
+          if (-not (Select-String -Path pdd\copyparty.conf -SimpleMatch "site: $url/" -Quiet)) { throw 'site: line missing from the config' }
           Start-Sleep -Seconds 2
           if (Get-Process cloudflared -ErrorAction SilentlyContinue) { throw 'cloudflared still running after stop' }
-          Get-Content cpp\versions.txt
+          Get-Content pdd\versions.txt
           Write-Host "tunnel OK: $url"
           }
 
@@ -224,7 +224,7 @@ jobs:
           $lan = 'refused'
           try { $null = Invoke-WebRequest -UseBasicParsing -Uri "http://${ip}:3923/" -TimeoutSec 5; $lan = 'answered' } catch { }
           Stop-Pd $p
-          Select-String -Path cpp\copyparty.conf -Pattern '^\s+i: '
+          Select-String -Path pdd\copyparty.conf -Pattern '^\s+i: '
           Write-Host '::endgroup::'
           if (-not $ip) { throw 'could not find a non-loopback address to test with' }
           if ($lan -ne 'refused') { throw "-LocalOnly still answered on $ip" }

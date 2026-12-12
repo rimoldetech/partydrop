@@ -5,14 +5,15 @@
 # https://github.com/rimoldetech/partydrop
 # SPDX-License-Identifier: MIT
 #
-# Everything partydrop downloads or writes lives in cpp/ next to this script.
+# Everything partydrop downloads or writes lives in pdd/ next to this script.
 # Not meant for permanent deployments: start it, move files, stop it.
 
 set -eu
 
-PD_VERSION=1.2.0
+PD_VERSION=2.0.0
 PY_SERIES=3.15
 api_base=${PARTYDROP_API_BASE:-https://api.github.com}
+self_repo=rimoldetech/partydrop
 
 port=3923
 tunnel=ask
@@ -20,21 +21,25 @@ local_only=0
 offline=0
 clipboard=1
 reuse_login=0
+share_arg=""
+self_update=0
 
 usage() {
     printf '%s\n' \
         "partydrop $PD_VERSION" \
         "" \
-        "Usage: partydrop.sh [-t | -T] [-l] [-p PORT] [-o] [-n] [-r] [-h]" \
+        "Usage: partydrop.sh [-t | -T] [-l] [-p PORT] [-d DIR] [-o | -u] [-n] [-r] [-h]" \
         "" \
-        "Shares the folder this script sits in with copyparty, over the LAN and" \
-        "optionally through a Cloudflare quick tunnel." \
+        "Shares the folder this script sits in (or DIR) with copyparty, over the LAN" \
+        "and optionally through a Cloudflare quick tunnel." \
         "" \
         "  -t        start the tunnel without asking" \
         "  -T        skip the tunnel without asking" \
         "  -l        local only: listen on 127.0.0.1 and ::1, no LAN access" \
         "  -p PORT   port to listen on (default 3923)" \
-        "  -o        offline: skip update checks, use what is already in cpp/" \
+        "  -d DIR    share DIR instead of the folder this script sits in" \
+        "  -o        offline: skip update checks, use what is already in pdd/" \
+        "  -u        update partydrop without asking when a new version is out" \
         "  -n        do not copy the login to the clipboard" \
         "  -r        reuse the username and password from the last run" \
         "  -h        show this help" \
@@ -71,7 +76,8 @@ die() {
 # --------------------------------------------------------------------------
 seen_t=0
 seen_T=0
-while getopts tTlp:onrh opt; do
+seen_d=0
+while getopts tTlp:onrd:uh opt; do
     case $opt in
         t) seen_t=1 ;;
         T) seen_T=1 ;;
@@ -80,6 +86,11 @@ while getopts tTlp:onrh opt; do
         o) offline=1 ;;
         n) clipboard=0 ;;
         r) reuse_login=1 ;;
+        d)
+            seen_d=1
+            share_arg=$OPTARG
+            ;;
+        u) self_update=1 ;;
         h) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -87,6 +98,8 @@ done
 shift $((OPTIND - 1))
 [ "$#" -eq 0 ] || die "Unexpected argument: $1 (see -h)"
 [ "$seen_t$seen_T" != 11 ] || die "-t and -T cannot be used together."
+[ "$offline$self_update" != 11 ] || die "-o and -u cannot be used together."
+[ "$seen_d" -eq 0 ] || [ -n "$share_arg" ] || die "-d needs a folder."
 if [ "$seen_t" -eq 1 ]; then tunnel=yes; fi
 if [ "$seen_T" -eq 1 ]; then tunnel=no; fi
 case $port in
@@ -105,7 +118,7 @@ esac
 # Required commands
 # --------------------------------------------------------------------------
 missing=""
-for c in uname mktemp sed tr dd tar gzip chmod mv rm mkdir sleep cat tail dirname basename; do
+for c in uname mktemp sed tr dd tar gzip chmod cp mv rm mkdir sleep cat tail dirname basename sort; do
     command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
 done
 # Every downloader that's installed, in order of preference: wget, then curl.
@@ -138,20 +151,65 @@ fi
 # --------------------------------------------------------------------------
 root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || die "Cannot find the script folder."
 self_name=$(basename -- "$0")
-cpp=$root/cpp
-vfile=$cpp/versions.txt
-cp_bin=$cpp/copyparty-sfx.py
-cf_bin=$cpp/cloudflared
-cf_log=$cpp/cf.log
+pdd=$root/pdd
+vfile=$pdd/versions.txt
+cp_bin=$pdd/copyparty-sfx.py
+cf_bin=$pdd/cloudflared
+cf_log=$pdd/cf.log
 
-mkdir -p -- "$cpp/state" "$cpp/tmp" "$cpp/pip-cache" || die "Cannot create $cpp"
+mkdir -p -- "$pdd/state" "$pdd/tmp" "$pdd/pip-cache" || die "Cannot create $pdd"
 
-# Every path copyparty, Python and pip would write to outside cpp/.
+# conf_safe text -> 0 when copyparty can read it back from its config as is.
+# copyparty cuts a line at "  #" (a comment), strips trailing spaces, and
+# treats ${...} in a volume path as a per-user placeholder.
+nl='
+'
+conf_safe() {
+    case $1 in
+        *"  #"* | *"\${"* | *"$nl"* | *[[:space:]]) return 1 ;;
+    esac
+    return 0
+}
+
+# The shared folder. mask_on is 1 when pdd/ is inside it, so pdd/ and the
+# launchers need hiding; mask_prefix is where they sit, relative to it ("" when
+# the shared folder is the script folder).
+share=$root
+if [ "$seen_d" -eq 1 ]; then
+    [ -d "$share_arg" ] || die "-d: not a folder: $share_arg"
+    share=$(CDPATH='' cd -- "$share_arg" && pwd -P) || die "-d: cannot open $share_arg"
+fi
+case $share/ in
+    "$pdd"/*) die "-d: cannot share pdd/ or a folder inside it, since that's where the login is kept: $share" ;;
+esac
+mask_on=0
+mask_prefix=""
+if [ "$share" = "$root" ]; then
+    mask_on=1
+elif [ "$share" = / ]; then
+    mask_on=1
+    mask_prefix=${root#/}/
+else
+    case $root/ in
+        "$share"/*)
+            mask_on=1
+            mask_prefix=${root#"$share"/}/
+            ;;
+    esac
+fi
+if [ "$share" != "$root" ] && ! conf_safe "$share"; then
+    die "-d: copyparty cannot read this path from its config (it has two spaces before a #, a \${, or ends in a space): $share"
+fi
+if ! conf_safe "$mask_prefix"; then
+    die "-d: copyparty cannot read the path to the script folder from its config (it has two spaces before a #, a \${, or ends in a space): $mask_prefix"
+fi
+
+# Every path copyparty, Python and pip would write to outside pdd/.
 # PRTY_XD: copyparty-sfx.py unpacks to ~/.cache unless told otherwise.
-XDG_CONFIG_HOME=$cpp/state
-TMPDIR=$cpp/tmp
-PRTY_XD=$cpp/tmp
-PIP_CACHE_DIR=$cpp/pip-cache
+XDG_CONFIG_HOME=$pdd/state
+TMPDIR=$pdd/tmp
+PRTY_XD=$pdd/tmp
+PIP_CACHE_DIR=$pdd/pip-cache
 PIP_DISABLE_PIP_VERSION_CHECK=1
 PYTHONNOUSERSITE=1
 export XDG_CONFIG_HOME TMPDIR PRTY_XD PIP_CACHE_DIR PIP_DISABLE_PIP_VERSION_CHECK PYTHONNOUSERSITE
@@ -171,7 +229,7 @@ stop_tunnel() {
 cleanup() {
     stop_tunnel
     # Unquoted on purpose: the glob should expand to our own temp files.
-    rm -f -- "$cpp"/tmp/pd-* 2>/dev/null || :
+    rm -f -- "$pdd"/tmp/pd-* 2>/dev/null || :
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -211,7 +269,7 @@ fetch_reason() {
         curl:6 | wget:4) printf '%s' "could not look up the server name; check the internet connection and DNS" ;;
         curl:7) printf '%s' "could not connect to the server" ;;
         curl:22 | wget:8) printf '%s' "the server answered with an error, such as GitHub's rate limit" ;;
-        curl:23 | wget:3) printf '%s' "could not write the download into $cpp/tmp; check free space and permissions there. A security policy such as AppArmor or SELinux can also block this, especially for folders like ~/bin" ;;
+        curl:23 | wget:3) printf '%s' "could not write the download into $pdd/tmp; check free space and permissions there. A security policy such as AppArmor or SELinux can also block this, especially for folders like ~/bin" ;;
         curl:28) printf '%s' "the connection timed out" ;;
         curl:35 | curl:60 | curl:77 | wget:5) printf '%s' "a TLS or certificate problem" ;;
         *) printf 'exit code %s' "$2" ;;
@@ -439,6 +497,173 @@ download_verified() {
 }
 
 # --------------------------------------------------------------------------
+# partydrop's own updates
+# --------------------------------------------------------------------------
+# ver_parts version -> 0 and sets vp_1 vp_2 vp_3 vp_pre for X.Y.Z or
+# X.Y.Z-something, with or without a leading v. 1 for anything else.
+ver_parts() {
+    vp_v=${1#v}
+    vp_pre=""
+    case $vp_v in
+        *-*)
+            vp_pre=${vp_v#*-}
+            vp_v=${vp_v%%-*}
+            ;;
+    esac
+    case $vp_v in
+        *.*.*.*) return 1 ;;
+        *.*.*) ;;
+        *) return 1 ;;
+    esac
+    vp_1=${vp_v%%.*}
+    vp_rest=${vp_v#*.}
+    vp_2=${vp_rest%%.*}
+    vp_3=${vp_rest#*.}
+    for vp_n in "$vp_1" "$vp_2" "$vp_3"; do
+        case $vp_n in
+            '' | *[!0-9]*) return 1 ;;
+        esac
+    done
+    return 0
+}
+
+# pre_newer a b -> 0 when pre-release label a comes after b: rc10 after rc9,
+# going by the number at the end when the letters before it match.
+pre_newer() {
+    pa=${1%%[0-9]*}
+    pb=${2%%[0-9]*}
+    na=${1#"$pa"}
+    nb=${2#"$pb"}
+    if [ "$pa" = "$pb" ]; then
+        case $na$nb in
+            *[!0-9]*) ;;
+            *)
+                if [ -n "$na" ] && [ -n "$nb" ]; then
+                    [ "$na" -gt "$nb" ]
+                    return
+                fi
+                ;;
+        esac
+    fi
+    [ "$1" != "$2" ] || return 1
+    first=$(printf '%s\n%s\n' "$1" "$2" | LC_ALL=C sort | LC_ALL=C sed -n 1p)
+    [ "$first" = "$2" ]
+}
+
+# version_newer a b -> 0 when version a is newer than b. A release beats its
+# own pre-releases (1.3.0 is newer than 1.3.0-rc2). 1 when either is unreadable.
+version_newer() {
+    ver_parts "$2" || return 1
+    b1=$vp_1 b2=$vp_2 b3=$vp_3 bpre=$vp_pre
+    ver_parts "$1" || return 1
+    if [ "$vp_1" -ne "$b1" ]; then
+        [ "$vp_1" -gt "$b1" ]
+        return
+    fi
+    if [ "$vp_2" -ne "$b2" ]; then
+        [ "$vp_2" -gt "$b2" ]
+        return
+    fi
+    if [ "$vp_3" -ne "$b3" ]; then
+        [ "$vp_3" -gt "$b3" ]
+        return
+    fi
+    if [ -z "$vp_pre" ]; then
+        [ -n "$bpre" ]
+        return
+    fi
+    [ -n "$bpre" ] || return 1
+    pre_newer "$vp_pre" "$bpre"
+}
+
+# Starts the script again with the flags it was given, -d as a full path.
+# Never returns. -u is left off: the new copy skips its own update check.
+relaunch_self() {
+    set --
+    if [ "$seen_t" -eq 1 ]; then set -- "$@" -t; fi
+    if [ "$seen_T" -eq 1 ]; then set -- "$@" -T; fi
+    if [ "$local_only" -eq 1 ]; then set -- "$@" -l; fi
+    if [ "$clipboard" -eq 0 ]; then set -- "$@" -n; fi
+    if [ "$reuse_login" -eq 1 ]; then set -- "$@" -r; fi
+    set -- "$@" -p "$port"
+    if [ "$seen_d" -eq 1 ]; then set -- "$@" -d "$share"; fi
+    PARTYDROP_JUST_UPDATED=1
+    export PARTYDROP_JUST_UPDATED
+    exec sh "$root/$self_name" "$@"
+}
+
+# Puts the downloaded release (already checked against its digest) in place of
+# this script. The old one goes to pdd/ as a .old copy. 0 when replaced.
+replace_self() { # downloaded-file new-version
+    self=$root/$self_name
+    got_v=$(LC_ALL=C sed -n 's/^PD_VERSION=//p' "$1")
+    if [ "$got_v" != "$2" ]; then
+        warn "The downloaded partydrop.sh says it is ${got_v:-no version at all}, not $2. Not updating."
+        return 1
+    fi
+    if [ ! -w "$self" ] || [ ! -w "$root" ]; then
+        warn "Cannot write to $self, so not updating. Download it yourself from https://github.com/$self_repo/releases/latest"
+        return 1
+    fi
+    if ! cp -p -- "$self" "$pdd/$self_name.old"; then
+        warn "Could not keep a copy of the current script in pdd/, so not updating."
+        return 1
+    fi
+    # A new file moved over the old one, never the old one rewritten: the
+    # shell running this script keeps reading the file it opened, and mv
+    # leaves that file alone. cp -p first, so the new file keeps the old
+    # one's permissions.
+    self_new=$root/.$self_name.new
+    if cp -p -- "$self" "$self_new" && cat -- "$1" >"$self_new" && mv -f -- "$self_new" "$self"; then
+        return 0
+    fi
+    rm -f -- "$self_new"
+    warn "Could not replace $self. It is unchanged."
+    return 1
+}
+
+# Checks GitHub for a newer partydrop and, on a yes (or -u), replaces this
+# script with it and starts it again with the same flags.
+check_self_update() {
+    if [ -n "${PARTYDROP_JUST_UPDATED:-}" ]; then
+        # This is the new copy, started by the old one a moment ago.
+        unset PARTYDROP_JUST_UPDATED
+        return 0
+    fi
+    [ "$offline" -eq 0 ] || return 0
+    if ! gh_release "$self_repo" partydrop.sh; then
+        warn "Could not check for a newer partydrop: ${fetch_err:-GitHub sent an answer partydrop could not read}."
+        return 0
+    fi
+    new_v=${rel_tag#v}
+    version_newer "$new_v" "$PD_VERSION" || return 0
+    info "partydrop $new_v is out (this is $PD_VERSION). What's new: https://github.com/$self_repo/releases/tag/$rel_tag"
+    if [ -z "$rel_url" ]; then
+        warn "That release has no partydrop.sh attached. Carrying on with $PD_VERSION."
+        return 0
+    fi
+    if [ "$self_update" -eq 0 ]; then
+        if [ ! -t 0 ]; then
+            info "No terminal to ask on, so not updating. Use -u to update without asking."
+            return 0
+        fi
+        ask_yes_no "Update $self_name now? [Y/n]" y || return 0
+    fi
+    self_dl=$pdd/tmp/pd-self.sh
+    if ! download_verified "$rel_url" "$rel_digest" "$self_dl"; then
+        warn "Could not download partydrop $new_v. Carrying on with $PD_VERSION."
+        return 0
+    fi
+    if ! replace_self "$self_dl" "$new_v"; then
+        rm -f -- "$self_dl"
+        return 0
+    fi
+    rm -f -- "$self_dl"
+    info "Updated $self_name from $PD_VERSION to $new_v. The old one is in pdd/$self_name.old. Starting the new one..."
+    relaunch_self
+}
+
+# --------------------------------------------------------------------------
 # Python
 # --------------------------------------------------------------------------
 py_usable() { # interpreter -> 0 if 3.10 or newer
@@ -447,8 +672,8 @@ py_usable() { # interpreter -> 0 if 3.10 or newer
 
 find_python() {
     base_py=""
-    if [ -x "$cpp/python/bin/python3" ] && py_usable "$cpp/python/bin/python3"; then
-        base_py=$cpp/python/bin/python3
+    if [ -x "$pdd/python/bin/python3" ] && py_usable "$pdd/python/bin/python3"; then
+        base_py=$pdd/python/bin/python3
         return 0
     fi
     sys_py=$(command -v python3 2>/dev/null) || return 0
@@ -498,43 +723,43 @@ ensure_standalone_python() {
         die "Could not get the latest python-build-standalone release from GitHub: ${fetch_err:-GitHub sent an answer partydrop could not read}."
     [ -n "$rel_url" ] || die "No Python $PY_SERIES build for $triple in python-build-standalone $rel_tag."
     info "Downloading standalone Python ($rel_asset)..."
-    py_part=$cpp/tmp/python.tar.gz
+    py_part=$pdd/tmp/python.tar.gz
     download_verified "$rel_url" "$rel_digest" "$py_part" || die "Could not download Python."
-    unpack_tgz "$py_part" "$cpp/tmp/python-unpack" || :
+    unpack_tgz "$py_part" "$pdd/tmp/python-unpack" || :
     rm -f -- "$py_part"
-    [ -x "$cpp/tmp/python-unpack/python/bin/python3" ] || die "Unpacking Python failed."
-    rm -rf -- "$cpp/python"
-    mv -- "$cpp/tmp/python-unpack/python" "$cpp/python"
-    rm -rf -- "$cpp/tmp/python-unpack"
+    [ -x "$pdd/tmp/python-unpack/python/bin/python3" ] || die "Unpacking Python failed."
+    rm -rf -- "$pdd/python"
+    mv -- "$pdd/tmp/python-unpack/python" "$pdd/python"
+    rm -rf -- "$pdd/tmp/python-unpack"
     version_set python "$rel_tag"
-    base_py=$cpp/python/bin/python3
+    base_py=$pdd/python/bin/python3
 }
 
-venv_py=$cpp/venv/bin/python3
+venv_py=$pdd/venv/bin/python3
 
 venv_ok() {
     [ -x "$venv_py" ] && "$venv_py" -c 'import sys' >/dev/null 2>&1
 }
 
 make_venv() {
-    rm -rf -- "$cpp/venv"
-    if "$base_py" -m venv -- "$cpp/venv" >/dev/null 2>&1 && venv_ok; then
+    rm -rf -- "$pdd/venv"
+    if "$base_py" -m venv -- "$pdd/venv" >/dev/null 2>&1 && venv_ok; then
         return 0
     fi
-    rm -rf -- "$cpp/venv"
+    rm -rf -- "$pdd/venv"
     return 1
 }
 
 ensure_venv() {
     need_pkgs=$cp_updated
     if ! venv_ok; then
-        if [ -d "$cpp/venv" ]; then
-            info "The Python environment in cpp/venv is broken (folder moved or Python upgraded). Rebuilding it."
+        if [ -d "$pdd/venv" ]; then
+            info "The Python environment in pdd/venv is broken (folder moved or Python upgraded). Rebuilding it."
         fi
         if [ -z "$base_py" ]; then ensure_standalone_python; fi
-        info "Creating the Python environment in cpp/venv..."
+        info "Creating the Python environment in pdd/venv..."
         if ! make_venv; then
-            if [ "$base_py" = "$cpp/python/bin/python3" ]; then
+            if [ "$base_py" = "$pdd/python/bin/python3" ]; then
                 die "Could not create a venv with the standalone Python."
             fi
             warn "$base_py cannot create a venv (Debian and Ubuntu need python3-venv for that). Using a standalone Python instead."
@@ -550,7 +775,7 @@ ensure_venv() {
         if [ "$offline" -eq 1 ]; then
             warn "Offline, so Pillow and mutagen were not installed. Thumbnails and media tags may be off."
         else
-            info "Installing Pillow and mutagen into cpp/venv..."
+            info "Installing Pillow and mutagen into pdd/venv..."
             if ! "$venv_py" -m pip install --upgrade --quiet Pillow mutagen; then
                 warn "pip failed. copyparty will start without thumbnails and media tags."
             fi
@@ -593,15 +818,15 @@ ensure_cloudflared() {
         return 0
     fi
     info "Downloading cloudflared $rel_tag..."
-    cf_part=$cpp/tmp/cloudflared.download
+    cf_part=$pdd/tmp/cloudflared.download
     if download_verified "$rel_url" "$rel_digest" "$cf_part"; then
         case $cf_asset in
             *.tgz)
-                unpack_tgz "$cf_part" "$cpp/tmp/cloudflared-unpack" || :
+                unpack_tgz "$cf_part" "$pdd/tmp/cloudflared-unpack" || :
                 rm -f -- "$cf_part"
-                [ -f "$cpp/tmp/cloudflared-unpack/cloudflared" ] || die "Unpacking cloudflared failed."
-                mv -f -- "$cpp/tmp/cloudflared-unpack/cloudflared" "$cf_bin.part"
-                rm -rf -- "$cpp/tmp/cloudflared-unpack"
+                [ -f "$pdd/tmp/cloudflared-unpack/cloudflared" ] || die "Unpacking cloudflared failed."
+                mv -f -- "$pdd/tmp/cloudflared-unpack/cloudflared" "$cf_bin.part"
+                rm -rf -- "$pdd/tmp/cloudflared-unpack"
                 ;;
             *)
                 mv -f -- "$cf_part" "$cf_bin.part"
@@ -635,13 +860,13 @@ wait_registered() {
 }
 
 start_tunnel() { # 0 with tunnel_url set, 1 after two failed attempts
-    printf 'no-autoupdate: true\n' >"$cpp/cloudflared.yml"
+    printf 'no-autoupdate: true\n' >"$pdd/cloudflared.yml"
     attempt=0
     while [ "$attempt" -lt 2 ]; do
         attempt=$((attempt + 1))
         : >"$cf_log"
         info "Starting Cloudflare tunnel (attempt $attempt of 2)..."
-        "$cf_bin" tunnel --config "$cpp/cloudflared.yml" --no-autoupdate \
+        "$cf_bin" tunnel --config "$pdd/cloudflared.yml" --no-autoupdate \
             --url "http://localhost:$port" >/dev/null 2>"$cf_log" &
         cf_pid=$!
         waited=0
@@ -676,7 +901,7 @@ start_tunnel() { # 0 with tunnel_url set, 1 after two failed attempts
             sleep 2
         fi
     done
-    warn "Could not start the Cloudflare tunnel. Last lines of cpp/cf.log:"
+    warn "Could not start the Cloudflare tunnel. Last lines of pdd/cf.log:"
     tail -n 5 -- "$cf_log" >&2 || :
     return 1
 }
@@ -719,12 +944,9 @@ cat <<'PARTYDROP_CONF'
   @USERNAME@: @PASSWORD@
 
 [/]
-  ..
+  @SHARE@
   accs:
     A: @USERNAME@
-
-[/cpp]
-  .
 
 @MASK_LINES@
 % custom.conf
@@ -732,7 +954,7 @@ PARTYDROP_CONF
 # <<< copyparty.conf.in
 }
 
-# Written once to cpp/custom.conf when it does not exist, then left alone.
+# Written once to pdd/custom.conf when it does not exist, then left alone.
 # Must match custom.conf.in; tools/check-template.sh enforces that too.
 custom_template() {
 # >>> custom.conf.in
@@ -747,11 +969,11 @@ cat <<'PARTYDROP_CUSTOM'
 # such as [/music]. Lines without one land in whatever section came last.
 #
 # You can add global options, accounts and volumes. You cannot take away what
-# partydrop sets up (the shared folder at /, the hidden cpp folder). A global
+# partydrop sets up (the shared folder at /, the hidden pdd folder). A global
 # option partydrop already sets, such as name, takes the value from here,
 # since this file comes later.
 #
-# Relative paths start from the cpp folder. Every option is listed in
+# Relative paths start from the pdd folder. Every option is listed in
 # https://github.com/9001/copyparty/blob/hovudstraum/docs/example.conf
 #
 # Examples (remove the leading # to use one):
@@ -770,26 +992,29 @@ PARTYDROP_CUSTOM
 # <<< custom.conf.in
 }
 
-# One masking volume per launcher next to this script. A volume pointing at a
-# file that does not exist would make copyparty create a folder by that name.
+# Hides pdd/ and the launchers when they sit inside the shared folder. One
+# masking volume per launcher that exists: a volume pointing at a file that
+# does not exist would make copyparty create a folder by that name.
 write_masks() {
+    [ "$mask_on" -eq 1 ] || return 0
+    printf '[/%spdd]\n  .\n\n' "$mask_prefix"
     done_names=" "
     for f in "$self_name" partydrop.sh partydrop.ps1; do
         case $done_names in
             *" $f "*) continue ;;
         esac
         if [ -f "$root/$f" ]; then
-            printf '[/%s]\n  ../%s\n\n' "$f" "$f"
+            printf '[/%s%s]\n  ../%s\n\n' "$mask_prefix" "$f" "$f"
             done_names="$done_names$f "
         fi
     done
 }
 
 write_config() {
-    if [ ! -e "$cpp/custom.conf" ]; then
-        custom_template >"$cpp/custom.conf"
+    if [ ! -e "$pdd/custom.conf" ]; then
+        custom_template >"$pdd/custom.conf"
     fi
-    conf_out=$cpp/copyparty.conf
+    conf_out=$pdd/copyparty.conf
     conf_a=$(mktemp "$TMPDIR/pd-conf.XXXXXX")
     conf_b=$(mktemp "$TMPDIR/pd-conf.XXXXXX")
     conf_template | LC_ALL=C sed \
@@ -807,6 +1032,15 @@ write_config() {
                     printf '%s# no tunnel\n' "$indent"
                 fi
                 ;;
+            *@SHARE@*)
+                indent=${line%%@SHARE@*}
+                # Relative to pdd/ for the script folder, as in 1.2.0.
+                if [ "$share" = "$root" ]; then
+                    printf '%s..\n' "$indent"
+                else
+                    printf '%s%s\n' "$indent" "$share"
+                fi
+                ;;
             @MASK_LINES@) write_masks ;;
             *) printf '%s\n' "$line" ;;
         esac
@@ -816,11 +1050,11 @@ write_config() {
 }
 
 # Sets username and password from the [accounts] section of the last run's
-# cpp/copyparty.conf. 1 when there is no file or no login in the form
+# pdd/copyparty.conf. 1 when there is no file or no login in the form
 # partydrop writes (letters, digits and _ for the name, alphanumeric password).
 read_saved_login() {
-    [ -f "$cpp/copyparty.conf" ] || return 1
-    saved=$(LC_ALL=C sed -n '/^\[accounts\]/,/^\[\//p' "$cpp/copyparty.conf" |
+    [ -f "$pdd/copyparty.conf" ] || return 1
+    saved=$(LC_ALL=C sed -n '/^\[accounts\]/,/^\[\//p' "$pdd/copyparty.conf" |
         LC_ALL=C sed -n 's/^[[:space:]][[:space:]]*\([A-Za-z0-9_][A-Za-z0-9_]*\):[[:space:]]*\([A-Za-z0-9][A-Za-z0-9]*\)[[:space:]]*$/\1 \2/p' |
         LC_ALL=C sed -n 1p)
     [ -n "$saved" ] || return 1
@@ -870,6 +1104,7 @@ tunnel_terms() {
 # --------------------------------------------------------------------------
 # Main
 # --------------------------------------------------------------------------
+check_self_update
 find_python
 ensure_copyparty
 ensure_venv
@@ -902,7 +1137,7 @@ if [ "$reuse_login" -eq 1 ]; then
     if read_saved_login; then
         reused=1
     else
-        warn "No saved login in cpp/copyparty.conf to reuse, so making a new one."
+        warn "No saved login in pdd/copyparty.conf to reuse, so making a new one."
     fi
 fi
 if [ "$reused" -eq 0 ]; then
@@ -944,7 +1179,7 @@ if [ "$reused" -eq 1 ]; then
 else
     printf '%s  partydrop %s (session only)%s\n' "$c_bold" "$PD_VERSION" "$c_off"
 fi
-printf '%s  Sharing: %s%s\n' "$c_bold" "$root" "$c_off"
+printf '%s  Sharing: %s%s\n' "$c_bold" "$share" "$c_off"
 printf '%s  User:    %s%s%s\n' "$c_bold" "$c_ok" "$username" "$c_off"
 printf '%s  Pass:    %s%s%s\n' "$c_bold" "$c_ok" "$password" "$c_off"
 if [ -n "$tunnel_url" ]; then
@@ -958,10 +1193,10 @@ if [ "$copied" -eq 1 ]; then
 fi
 printf '%s==================================================%s\n\n' "$c_bold" "$c_off"
 
-cd -- "$cpp" || die "Cannot enter $cpp"
+cd -- "$pdd" || die "Cannot enter $pdd"
 while :; do
     set +e
-    "$venv_py" "$cp_bin" -c "$cpp/copyparty.conf"
+    "$venv_py" "$cp_bin" -c "$pdd/copyparty.conf"
     rc=$?
     set -e
     # 112 is copyparty's vc-exit: a security advisory covers this version.
