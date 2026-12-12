@@ -1,6 +1,6 @@
 # Starts partydrop for real on each OS (no tunnel), checks that copyparty
 # serves the share under the partydrop name, and checks that copyparty kept
-# its state inside cpp/. Downloads the latest copyparty on every run. Also
+# its state inside pdd/. Downloads the latest copyparty on every run. Also
 # checks sharing another folder (-d / -Path), what stays hidden, and
 # self-update against a fake GitHub (tools/fake_github_api.py).
 name: Smoke test
@@ -43,17 +43,17 @@ jobs:
           pkill -INT -f copyparty-sfx.py || true
           wait || true
 
-      - name: State stayed inside cpp/
+      - name: State stayed inside pdd/
         run: |
           # Salt files are written during startup, before copyparty listens, so they
           # are there even if the test stops copyparty right after the first page.
-          test -f cpp/state/copyparty/ah-salt.txt
-          test -f cpp/versions.txt && cat cpp/versions.txt
+          test -f pdd/state/copyparty/ah-salt.txt
+          test -f pdd/versions.txt && cat pdd/versions.txt
           for d in "$HOME/.config/copyparty" "$HOME/Library/Preferences/copyparty"; do
             if [ -e "$d" ]; then echo "copyparty wrote to $d"; exit 1; fi
           done
-          if ls -d "${TMPDIR:-/tmp}"/pe-copyparty* "$HOME"/.cache/pe-copyparty* 2>/dev/null; then echo "sfx unpacked outside cpp/"; exit 1; fi
-          ls -d cpp/tmp/pe-copyparty*
+          if ls -d "${TMPDIR:-/tmp}"/pe-copyparty* "$HOME"/.cache/pe-copyparty* 2>/dev/null; then echo "sfx unpacked outside pdd/"; exit 1; fi
+          ls -d pdd/tmp/pe-copyparty*
 
       - name: Share another folder (-d), and what stays hidden
         run: |
@@ -87,40 +87,40 @@ jobs:
           echo outside >"$out/outside.txt"
           parent=$(basename "$PWD")
 
-          echo "::group::Default: cpp/ and the launchers hidden even from the admin"
+          echo "::group::Default: pdd/ and the launchers hidden even from the admin"
           start def.log
           wait_up || { cat def.log; fail "copyparty never answered"; }
-          c_conf=$(code /cpp/copyparty.conf); c_sh=$(code /partydrop.sh); c_readme=$(code /README.md)
-          echo "case-changed /CPP/copyparty.conf (for information, see the README): $(code /CPP/copyparty.conf)"
+          c_conf=$(code /pdd/copyparty.conf); c_sh=$(code /partydrop.sh); c_readme=$(code /README.md)
+          echo "case-changed /PDD/copyparty.conf (for information, see the README): $(code /PDD/copyparty.conf)"
           stop; cat def.log
           echo "::endgroup::"
-          [ "$c_conf" != 200 ] || fail "/cpp/copyparty.conf was served"
+          [ "$c_conf" != 200 ] || fail "/pdd/copyparty.conf was served"
           [ "$c_sh" != 200 ] || fail "/partydrop.sh was served"
           [ "$c_readme" = 200 ] || fail "/README.md gave $c_readme"
 
           echo "::group::-d to a folder outside the script folder, with a space in its name"
           start out.log -d "$out"
           wait_up || { cat out.log; fail "copyparty never answered with -d"; }
-          c_out=$(code /outside.txt); c_cpp=$(code /cpp/)
+          c_out=$(code /outside.txt); c_cpp=$(code /pdd/)
           stop; cat out.log
           echo "::endgroup::"
           [ "$c_out" = 200 ] || fail "/outside.txt gave $c_out"
-          [ "$c_cpp" = 404 ] || fail "/cpp/ gave $c_cpp; there should be no cpp volume at all"
+          [ "$c_cpp" = 404 ] || fail "/pdd/ gave $c_cpp; there should be no pdd volume at all"
           grep -qF "Sharing: $out" out.log || fail "banner doesn't show the -d folder"
-          if grep -q '^\[/cpp\]' cpp/copyparty.conf; then fail "masks written for a folder outside"; fi
+          if grep -q '^\[/pdd\]' pdd/copyparty.conf; then fail "masks written for a folder outside"; fi
 
-          echo "::group::-d to the parent: cpp/ hidden at its new place"
+          echo "::group::-d to the parent: pdd/ hidden at its new place"
           start par.log -d ..
           wait_up || { cat par.log; fail "copyparty never answered with -d .."; }
-          c_conf=$(code "/$parent/cpp/copyparty.conf"); c_sh=$(code "/$parent/partydrop.sh"); c_readme=$(code "/$parent/README.md")
-          stop; cat par.log; sed -n '/^\[\/\]/,$p' cpp/copyparty.conf
+          c_conf=$(code "/$parent/pdd/copyparty.conf"); c_sh=$(code "/$parent/partydrop.sh"); c_readme=$(code "/$parent/README.md")
+          stop; cat par.log; sed -n '/^\[\/\]/,$p' pdd/copyparty.conf
           echo "::endgroup::"
-          [ "$c_conf" != 200 ] || fail "/$parent/cpp/copyparty.conf was served"
+          [ "$c_conf" != 200 ] || fail "/$parent/pdd/copyparty.conf was served"
           [ "$c_sh" != 200 ] || fail "/$parent/partydrop.sh was served"
           [ "$c_readme" = 200 ] || fail "/$parent/README.md gave $c_readme"
 
           echo "::group::Refusals"
-          for args in "-d cpp" "-d cpp/state" "-d /nonexistent" "-o -u"; do
+          for args in "-d pdd" "-d pdd/state" "-d /nonexistent" "-o -u"; do
             if sh ./partydrop.sh -T $args </dev/null >ref.log 2>&1; then fail "$args was accepted"; fi
             cat ref.log
           done
@@ -132,7 +132,7 @@ jobs:
           out="$RUNNER_TEMP/outside dir"
           srv="$RUNNER_TEMP/fake"
           mkdir -p "$srv/repos/9001/copyparty/releases" "$srv/repos/rimoldetech/partydrop/releases" "$srv/dl"
-          # The real copyparty release, so cpp/ stays as it is.
+          # The real copyparty release, so pdd/ stays as it is.
           curl -sSf -H "Authorization: Bearer $PARTYDROP_GITHUB_TOKEN" -o "$srv/repos/9001/copyparty/releases/latest" \
             https://api.github.com/repos/9001/copyparty/releases/latest
           sed 's/^PD_VERSION=.*/PD_VERSION=9.9.9/' partydrop.sh >"$srv/dl/partydrop.sh"
@@ -178,18 +178,18 @@ jobs:
           grep -qF "Sharing: $out" u3.log || fail "new copy lost -d"
           [ "$c_out" = 200 ] || fail "/outside.txt gave $c_out after the update"
           cmp -s partydrop.sh "$srv/dl/partydrop.sh" || fail "script wasn't replaced"
-          cmp -s cpp/partydrop.sh.old "$RUNNER_TEMP/orig.sh" || fail "no .old copy of the previous script"
+          cmp -s pdd/partydrop.sh.old "$RUNNER_TEMP/orig.sh" || fail "no .old copy of the previous script"
           [ -x partydrop.sh ] || fail "lost its permissions"
           [ "$(grep -c 'is out' u3.log)" = 1 ] || fail "the new copy checked for updates again"
 
           kill "$fake" || true
           cp "$RUNNER_TEMP/orig.sh" partydrop.sh
-          rm -f cpp/partydrop.sh.old
+          rm -f pdd/partydrop.sh.old
 
       - name: Advisory stop (copyparty's test feed flags every version)
         timeout-minutes: 5
         run: |
-          printf '\n[global]\n  vc-url: https://api.copyparty.eu/advisories-test\n' >>cpp/custom.conf
+          printf '\n[global]\n  vc-url: https://api.copyparty.eu/advisories-test\n' >>pdd/custom.conf
           set +e
           sh ./partydrop.sh -T -n </dev/null >adv.log 2>&1
           rc=$?
@@ -230,12 +230,12 @@ jobs:
           Get-Process copyparty -ErrorAction SilentlyContinue | Stop-Process -Force
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
 
-      - name: State stayed inside cpp\
+      - name: State stayed inside pdd\
         shell: pwsh
         run: |
           # Salt files are written during startup, before copyparty listens.
-          if (-not (Test-Path cpp\state\copyparty\ah-salt.txt)) { throw 'no state in cpp\state' }
-          Get-Content cpp\versions.txt
+          if (-not (Test-Path pdd\state\copyparty\ah-salt.txt)) { throw 'no state in pdd\state' }
+          Get-Content pdd\versions.txt
           if (Test-Path "$env:APPDATA\copyparty") { throw 'copyparty wrote to %APPDATA%' }
           if (Get-ChildItem $env:TEMP -Filter '_MEI*' -ErrorAction SilentlyContinue) { throw 'PyInstaller unpacked into %TEMP%' }
 
@@ -286,41 +286,41 @@ jobs:
           Set-Content -Path (Join-Path $out 'outside.txt') -Value 'outside'
           $parent = Split-Path -Leaf (Get-Location).Path
 
-          Write-Host '::group::Default: cpp\ and the launchers hidden even from the admin'
+          Write-Host '::group::Default: pdd\ and the launchers hidden even from the admin'
           Start-Pd -Log def.log
           if (-not (Wait-Up)) { Stop-Pd; Fail 'copyparty never answered' }
-          $cConf = Get-Code '/cpp/copyparty.conf'; $cPs = Get-Code '/partydrop.ps1'; $cReadme = Get-Code '/README.md'
-          Write-Host "case-changed /CPP/copyparty.conf (for information, see the README): $(Get-Code '/CPP/copyparty.conf')"
+          $cConf = Get-Code '/pdd/copyparty.conf'; $cPs = Get-Code '/partydrop.ps1'; $cReadme = Get-Code '/README.md'
+          Write-Host "case-changed /PDD/copyparty.conf (for information, see the README): $(Get-Code '/PDD/copyparty.conf')"
           Stop-Pd
           Write-Host '::endgroup::'
-          if ($cConf -eq '200') { Fail '/cpp/copyparty.conf was served' }
+          if ($cConf -eq '200') { Fail '/pdd/copyparty.conf was served' }
           if ($cPs -eq '200') { Fail '/partydrop.ps1 was served' }
           if ($cReadme -ne '200') { Fail "/README.md gave $cReadme" }
 
           Write-Host '::group::-Path to a folder outside the script folder, with a space in its name'
           Start-Pd -Log out.log -Extra @('-Path', "`"$out`"")
           if (-not (Wait-Up)) { Stop-Pd; Fail 'copyparty never answered with -Path' }
-          $cOut = Get-Code '/outside.txt'; $cCpp = Get-Code '/cpp/'
+          $cOut = Get-Code '/outside.txt'; $cCpp = Get-Code '/pdd/'
           Stop-Pd
           Write-Host '::endgroup::'
           if ($cOut -ne '200') { Fail "/outside.txt gave $cOut" }
-          if ($cCpp -ne '404') { Fail "/cpp/ gave $cCpp; there should be no cpp volume at all" }
+          if ($cCpp -ne '404') { Fail "/pdd/ gave $cCpp; there should be no pdd volume at all" }
           if (-not (Select-String -Path out.log -SimpleMatch "Sharing: $out" -Quiet)) { Fail "banner doesn't show the -Path folder" }
-          if (Select-String -Path cpp\copyparty.conf -Pattern '^\[/cpp\]' -Quiet) { Fail 'masks written for a folder outside' }
+          if (Select-String -Path pdd\copyparty.conf -Pattern '^\[/pdd\]' -Quiet) { Fail 'masks written for a folder outside' }
 
-          Write-Host '::group::-Path to the parent: cpp\ hidden at its new place'
+          Write-Host '::group::-Path to the parent: pdd\ hidden at its new place'
           Start-Pd -Log par.log -Extra @('-Path', '..')
           if (-not (Wait-Up)) { Stop-Pd; Fail 'copyparty never answered with -Path ..' }
-          $cConf = Get-Code "/$parent/cpp/copyparty.conf"; $cPs = Get-Code "/$parent/partydrop.ps1"; $cReadme = Get-Code "/$parent/README.md"
+          $cConf = Get-Code "/$parent/pdd/copyparty.conf"; $cPs = Get-Code "/$parent/partydrop.ps1"; $cReadme = Get-Code "/$parent/README.md"
           Stop-Pd
-          Get-Content cpp\copyparty.conf | Select-Object -Skip 25
+          Get-Content pdd\copyparty.conf | Select-Object -Skip 25
           Write-Host '::endgroup::'
-          if ($cConf -eq '200') { Fail "/$parent/cpp/copyparty.conf was served" }
+          if ($cConf -eq '200') { Fail "/$parent/pdd/copyparty.conf was served" }
           if ($cPs -eq '200') { Fail "/$parent/partydrop.ps1 was served" }
           if ($cReadme -ne '200') { Fail "/$parent/README.md gave $cReadme" }
 
           Write-Host '::group::Refusals'
-          foreach ($extra in @(@('-Path', 'cpp'), @('-Path', 'cpp\state'), @('-Path', 'C:\nonexistent'), @('-Offline', '-Update'))) {
+          foreach ($extra in @(@('-Path', 'pdd'), @('-Path', 'pdd\state'), @('-Path', 'C:\nonexistent'), @('-Offline', '-Update'))) {
             $text = & $env:PD_SHELL -NoProfile -ExecutionPolicy Bypass -File .\partydrop.ps1 -NoTunnel @extra 2>&1 | Out-String
             Write-Host $text
             if ($LASTEXITCODE -ne 1) { Fail "$extra gave exit code $LASTEXITCODE" }
@@ -342,7 +342,7 @@ jobs:
           foreach ($d in @('repos\9001\copyparty\releases', 'repos\rimoldetech\partydrop\releases', 'dl')) {
             $null = New-Item -ItemType Directory -Force -Path (Join-Path $srv $d)
           }
-          # The real copyparty release, so cpp\ stays as it is.
+          # The real copyparty release, so pdd\ stays as it is.
           curl.exe -sSf -H "Authorization: Bearer $env:PARTYDROP_GITHUB_TOKEN" -o "$srv\repos\9001\copyparty\releases\latest" `
             https://api.github.com/repos/9001/copyparty/releases/latest
           if ($LASTEXITCODE -ne 0) { Fail 'could not fetch the copyparty release' }
@@ -393,19 +393,19 @@ jobs:
           if (-not (Select-String -Path u3.log -SimpleMatch "Sharing: $out" -Quiet)) { Fail 'new copy lost -Path' }
           if ($cOut -ne '200') { Fail "/outside.txt gave $cOut after the update" }
           if (-not (Test-SameFile partydrop.ps1 $newFile)) { Fail "script wasn't replaced" }
-          if (-not (Test-SameFile cpp\partydrop.ps1.old $orig)) { Fail 'no .old copy of the previous script' }
+          if (-not (Test-SameFile pdd\partydrop.ps1.old $orig)) { Fail 'no .old copy of the previous script' }
           if (@(Select-String -Path u3.log -SimpleMatch 'is out').Count -ne 1) { Fail 'the new copy checked for updates again' }
 
           Stop-Process -Id $fake.Id -Force -ErrorAction SilentlyContinue
           Copy-Item $orig partydrop.ps1 -Force
-          Remove-Item cpp\partydrop.ps1.old -Force
+          Remove-Item pdd\partydrop.ps1.old -Force
           $global:LASTEXITCODE = 0
 
       - name: Advisory stop (copyparty's test feed flags every version)
         shell: pwsh
         timeout-minutes: 5
         run: |
-          Add-Content -Path cpp\custom.conf -Value "`n[global]`n  vc-url: https://api.copyparty.eu/advisories-test"
+          Add-Content -Path pdd\custom.conf -Value "`n[global]`n  vc-url: https://api.copyparty.eu/advisories-test"
           $null = New-Item -ItemType File -Path empty.txt -Force
           # Empty stdin, so partydrop sees no console and exits instead of asking.
           $p = Start-Process '${{ matrix.shell }}' -PassThru -RedirectStandardInput empty.txt `

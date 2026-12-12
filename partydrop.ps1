@@ -5,8 +5,8 @@
     Cloudflare quick tunnel.
 
 .DESCRIPTION
-    partydrop downloads copyparty and cloudflared into cpp\ next to this
-    script, keeps them current, and keeps everything they write inside cpp\.
+    partydrop downloads copyparty and cloudflared into pdd\ next to this
+    script, keeps them current, and keeps everything they write inside pdd\.
     Not meant for permanent deployments: start it, move files, stop it.
 
     https://github.com/rimoldetech/partydrop
@@ -28,7 +28,7 @@
     Share this folder instead of the one the script sits in.
 
 .PARAMETER Offline
-    Skip the update checks and use whatever is already in cpp\.
+    Skip the update checks and use whatever is already in pdd\.
 
 .PARAMETER Update
     Update partydrop itself without asking when a new version is out.
@@ -64,7 +64,7 @@ $ErrorActionPreference = 'Stop'
 # The progress bar makes Invoke-WebRequest many times slower in 5.1.
 $ProgressPreference = 'SilentlyContinue'
 
-$PdVersion = '1.3.0'
+$PdVersion = '2.0.0'
 $ApiBase = 'https://api.github.com'
 if ($env:PARTYDROP_API_BASE) { $ApiBase = $env:PARTYDROP_API_BASE }
 
@@ -86,7 +86,7 @@ and optionally through a Cloudflare quick tunnel.
   -LocalOnly   local only: listen on 127.0.0.1 and ::1, no LAN access
   -Port PORT   port to listen on (default 3923)
   -Path DIR    share DIR instead of the folder this script sits in
-  -Offline     skip update checks, use what is already in cpp\
+  -Offline     skip update checks, use what is already in pdd\
   -Update      update partydrop without asking when a new version is out
   -NoClipboard do not copy the login to the clipboard
   -ReuseLogin  reuse the username and password from the last run
@@ -132,16 +132,16 @@ $script:SelfName = 'partydrop.ps1'
 $script:SelfPath = $PSCommandPath
 if ($PSCommandPath) { $script:SelfName = Split-Path -Leaf $PSCommandPath }
 $script:SelfRepo = 'rimoldetech/partydrop'
-$script:Cpp = Join-Path $script:Root 'cpp'
-$script:StateDir = Join-Path $script:Cpp 'state'
-$script:TmpDir = Join-Path $script:Cpp 'tmp'
-$script:VersionFile = Join-Path $script:Cpp 'versions.txt'
-$script:CpBin = Join-Path $script:Cpp 'copyparty.exe'
-$script:CfBin = Join-Path $script:Cpp 'cloudflared.exe'
-$script:CfLog = Join-Path $script:Cpp 'cf.log'
-$script:CfOut = Join-Path $script:Cpp 'cf.out.log'
-$script:CfConfig = Join-Path $script:Cpp 'cloudflared.yml'
-$script:ConfFile = Join-Path $script:Cpp 'copyparty.conf'
+$script:Pdd = Join-Path $script:Root 'pdd'
+$script:StateDir = Join-Path $script:Pdd 'state'
+$script:TmpDir = Join-Path $script:Pdd 'tmp'
+$script:VersionFile = Join-Path $script:Pdd 'versions.txt'
+$script:CpBin = Join-Path $script:Pdd 'copyparty.exe'
+$script:CfBin = Join-Path $script:Pdd 'cloudflared.exe'
+$script:CfLog = Join-Path $script:Pdd 'cf.log'
+$script:CfOut = Join-Path $script:Pdd 'cf.out.log'
+$script:CfConfig = Join-Path $script:Pdd 'cloudflared.yml'
+$script:ConfFile = Join-Path $script:Pdd 'copyparty.conf'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding $false
 
 $script:CfProcess = $null
@@ -165,7 +165,7 @@ $script:MaskOn = $true
 $script:MaskPrefix = ''
 
 # Every path copyparty.exe (and the PyInstaller loader inside it) would write
-# to outside cpp\. Saved first and restored on exit, so the console keeps its
+# to outside pdd\. Saved first and restored on exit, so the console keeps its
 # own environment.
 $script:EnvNames = @('XDG_CONFIG_HOME', 'APPDATA', 'TEMP', 'TMP')
 $script:SavedEnv = @{}
@@ -384,7 +384,7 @@ function Open-Tunnel {
             Start-Sleep -Seconds 2
         }
     }
-    Write-Warn 'Could not start the Cloudflare tunnel. Last lines of cpp\cf.log:'
+    Write-Warn 'Could not start the Cloudflare tunnel. Last lines of pdd\cf.log:'
     if (Test-Path -LiteralPath $script:CfLog) {
         Get-Content -LiteralPath $script:CfLog -Tail 5 | ForEach-Object { Write-Host "  $_" }
     }
@@ -457,8 +457,8 @@ function Test-PathInside([string]$Child, [string]$Parent) {
     return $Child.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
 }
 
-# Sets the shared folder from -Path. MaskOn is true when cpp\ is inside it, so
-# cpp\ and the launchers need hiding; MaskPrefix is where they sit, relative to
+# Sets the shared folder from -Path. MaskOn is true when pdd\ is inside it, so
+# pdd\ and the launchers need hiding; MaskPrefix is where they sit, relative to
 # it ('' when the shared folder is the script folder).
 function Resolve-ShareFolder {
     if (-not $script:ShareGiven) { return }
@@ -467,8 +467,8 @@ function Resolve-ShareFolder {
     if ($null -eq $item -or $item -isnot [IO.DirectoryInfo]) { throw "-Path: not a folder: $($script:ShareArg)" }
     $full = Get-NormalPath -Dir $item.FullName
     $root = Get-NormalPath -Dir $script:Root
-    if (Test-PathInside -Child $full -Parent (Join-Path $root 'cpp')) {
-        throw "-Path: cannot share cpp\ or a folder inside it, since that's where the login is kept: $full"
+    if (Test-PathInside -Child $full -Parent (Join-Path $root 'pdd')) {
+        throw "-Path: cannot share pdd\ or a folder inside it, since that's where the login is kept: $full"
     }
     $script:Share = $full
     if ([string]::Equals($full, $root, [StringComparison]::OrdinalIgnoreCase)) { return }
@@ -520,7 +520,7 @@ function Test-NewerVersion([string]$Candidate, [string]$Current) {
 }
 
 # Checks GitHub for a newer partydrop and, on a yes (or -Update), replaces this
-# script with it. The old one goes to cpp\ as a .old copy. Returns $true when
+# script with it. The old one goes to pdd\ as a .old copy. Returns $true when
 # replaced, for Invoke-Main to start the new copy.
 function Invoke-SelfUpdate {
     if ($env:PARTYDROP_JUST_UPDATED) {
@@ -556,7 +556,7 @@ function Invoke-SelfUpdate {
         Write-Warn "Could not download partydrop $newVersion. Carrying on with $PdVersion."
         return $false
     }
-    $backup = Join-Path $script:Cpp "$($script:SelfName).old"
+    $backup = Join-Path $script:Pdd "$($script:SelfName).old"
     try {
         $gotVersion = ''
         $pattern = '^\$PdVersion = ' + "'([^']*)'"
@@ -577,7 +577,7 @@ function Invoke-SelfUpdate {
             Copy-Item -LiteralPath $script:SelfPath -Destination $backup -Force
         }
         catch {
-            Write-Warn "Could not keep a copy of the current script in cpp\, so not updating. ($($_.Exception.Message))"
+            Write-Warn "Could not keep a copy of the current script in pdd\, so not updating. ($($_.Exception.Message))"
             return $false
         }
         # PowerShell reads the whole script before running it and doesn't
@@ -599,7 +599,7 @@ function Invoke-SelfUpdate {
     finally {
         Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue
     }
-    Write-Info "Updated $($script:SelfName) from $PdVersion to $newVersion. The old one is in cpp\$($script:SelfName).old. Starting the new one..."
+    Write-Info "Updated $($script:SelfName) from $PdVersion to $newVersion. The old one is in pdd\$($script:SelfName).old. Starting the new one..."
     return $true
 }
 
@@ -772,7 +772,7 @@ $script:ConfTemplate = @'
 '@
 # <<< copyparty.conf.in
 
-# Written once to cpp\custom.conf when it does not exist, then left alone.
+# Written once to pdd\custom.conf when it does not exist, then left alone.
 # Must match custom.conf.in; tools/check-template.sh enforces that too.
 # >>> custom.conf.in
 $script:CustomTemplate = @'
@@ -786,11 +786,11 @@ $script:CustomTemplate = @'
 # such as [/music]. Lines without one land in whatever section came last.
 #
 # You can add global options, accounts and volumes. You cannot take away what
-# partydrop sets up (the shared folder at /, the hidden cpp folder). A global
+# partydrop sets up (the shared folder at /, the hidden pdd folder). A global
 # option partydrop already sets, such as name, takes the value from here,
 # since this file comes later.
 #
-# Relative paths start from the cpp folder. Every option is listed in
+# Relative paths start from the pdd folder. Every option is listed in
 # https://github.com/9001/copyparty/blob/hovudstraum/docs/example.conf
 #
 # Examples (remove the leading # to use one):
@@ -809,7 +809,7 @@ $script:CustomTemplate = @'
 # <<< custom.conf.in
 
 function Write-CopypartyConfig {
-    $customFile = Join-Path $script:Cpp 'custom.conf'
+    $customFile = Join-Path $script:Pdd 'custom.conf'
     if (-not (Test-Path -LiteralPath $customFile)) {
         $customText = ($script:CustomTemplate -replace "`r`n", "`n") + "`n"
         [IO.File]::WriteAllText($customFile, $customText, $script:Utf8NoBom)
@@ -818,13 +818,13 @@ function Write-CopypartyConfig {
     $siteLine = '# no tunnel'
     if ($script:TunnelUrl) { $siteLine = "site: $($script:TunnelUrl)/" }
 
-    # Hides cpp\ and the launchers when they sit inside the shared folder. One
+    # Hides pdd\ and the launchers when they sit inside the shared folder. One
     # masking volume per launcher that exists: a volume pointing at a file
     # that does not exist would make copyparty create a folder by that name.
     $masks = New-Object System.Text.StringBuilder
     if ($script:MaskOn) {
         $prefix = $script:MaskPrefix
-        [void]$masks.Append("[/$($prefix)cpp]`n  .`n`n")
+        [void]$masks.Append("[/$($prefix)pdd]`n  .`n`n")
         $seen = @{}
         foreach ($name in @($script:SelfName, 'partydrop.sh', 'partydrop.ps1')) {
             if ($seen.ContainsKey($name)) { continue }
@@ -834,7 +834,7 @@ function Write-CopypartyConfig {
             }
         }
     }
-    # Relative to cpp\ for the script folder, as in 1.2.0.
+    # Relative to pdd\ for the script folder, as in 1.2.0.
     $shareLine = '..'
     if (-not $script:ShareIsRoot) { $shareLine = $script:Share }
 
@@ -853,7 +853,7 @@ function Write-CopypartyConfig {
 
 function Invoke-Main {
     Resolve-ShareFolder
-    foreach ($dir in @($script:Cpp, $script:StateDir, $script:TmpDir)) {
+    foreach ($dir in @($script:Pdd, $script:StateDir, $script:TmpDir)) {
         if (-not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Force -Path $dir) }
     }
 
@@ -908,7 +908,7 @@ function Invoke-Main {
     $reused = $false
     if ($script:ReuseMode) {
         $reused = Read-SavedLogin
-        if (-not $reused) { Write-Warn 'No saved login in cpp\copyparty.conf to reuse, so making a new one.' }
+        if (-not $reused) { Write-Warn 'No saved login in pdd\copyparty.conf to reuse, so making a new one.' }
     }
     if (-not $reused) {
         # A random username as well as a random password, so a login attempt
@@ -957,7 +957,7 @@ function Invoke-Main {
     Write-Host '==================================================' -ForegroundColor Yellow
     Write-Host ''
 
-    Push-Location -LiteralPath $script:Cpp
+    Push-Location -LiteralPath $script:Pdd
     try {
         while ($true) {
             & $script:CpBin -c $script:ConfFile

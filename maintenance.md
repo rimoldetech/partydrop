@@ -18,7 +18,7 @@ A checklist for keeping partydrop working, meant to be run every couple of month
     - If one is red, the log says which step. Start there.
 
 2. Check copyparty's config options still exist. Every option in `copyparty.conf.in` has to still be accepted: `p`, `i`, `crt-dir`, `dbpath`, `hist`, `ses-db`, `shr-db`, `name`, `shr`, `gsel`, `ui-filesz`, `snap-drop`, `usernames`, `site`, `rproxy`, `xff-hdr`.
-    - Run `python3 cpp/copyparty-sfx.py --help | grep -e '--snap-drop'` (and so on) against a fresh download, or skim the release notes since the last check for "renamed" and "removed".
+    - Run `python3 pdd/copyparty-sfx.py --help | grep -e '--snap-drop'` (and so on) against a fresh download, or skim the release notes since the last check for "renamed" and "removed".
     - If one changed, edit `copyparty.conf.in`, copy the change into the embedded templates in both launchers, and run `sh tools/check-template.sh`.
     - Also check the `% file` include syntax still works, since that's how `copyparty.conf` pulls in `custom.conf`: `grep -n 'startswith("% ")' copyparty/authsrv.py` in the copyparty repo.
     - And that the example config `custom.conf.in` links to, `docs/example.conf`, is still there.
@@ -28,14 +28,14 @@ A checklist for keeping partydrop working, meant to be run every couple of month
     - `--vc-url` and `--vc-exit` still exist, and `--vc-exit` still exits with code 112 (`grep -n '112' copyparty/svchub.py` in the copyparty repo). Both launchers treat 112 as "a security advisory covers this version".
     - The 3-hour minimum for `api.copyparty.eu` (`grep -n 'vc-age too low' copyparty/svchub.py`). If it changed, update the comment in `copyparty.conf.in` and the README.
     - `copyparty.exe` still waits for Enter after a non-zero exit (`confirm()` in `scripts/pyinstaller/loader.py`). The README mentions it.
-    - Whether Windows still loses the 112. As of copyparty 1.20.29, `--sig-thr` is forced on for Windows, so `shutdown()` and its `sys.exit(112)` run on a side thread and the process exits 0. `partydrop.ps1` works around it with `Test-AdvisoryHit`, which re-checks `cpp\state\copyparty\vuln_advisory.json` the way `check_ver()` in `copyparty/svchub.py` does. If copyparty fixes the bug, the workaround is harmless and can stay. If the cache file's name or format changes, update `Test-AdvisoryHit` to match.
-    - To try the whole flow, put `vc-url: https://api.copyparty.eu/advisories-test` under `[global]` in `cpp/custom.conf` and launch.
+    - Whether Windows still loses the 112. As of copyparty 1.20.29, `--sig-thr` is forced on for Windows, so `shutdown()` and its `sys.exit(112)` run on a side thread and the process exits 0. `partydrop.ps1` works around it with `Test-AdvisoryHit`, which re-checks `pdd\state\copyparty\vuln_advisory.json` the way `check_ver()` in `copyparty/svchub.py` does. If copyparty fixes the bug, the workaround is harmless and can stay. If the cache file's name or format changes, update `Test-AdvisoryHit` to match.
+    - To try the whole flow, put `vc-url: https://api.copyparty.eu/advisories-test` under `[global]` in `pdd/custom.conf` and launch.
 
 2.6. Check `copyparty-sfx.py` still honors `PRTY_XD` for where it unpacks (`grep -n PRTY_XD scripts/sfx.py` in the copyparty repo). Without it, the sfx unpacks to `~/.cache`. The smoke test checks both places.
 
-3. Check copyparty still honors `XDG_CONFIG_HOME` first on every OS, since that's what keeps its state in `cpp/state`.
+3. Check copyparty still honors `XDG_CONFIG_HOME` first on every OS, since that's what keeps its state in `pdd/state`.
     - In the copyparty repo: `grep -n 'XDG_CONFIG_HOME' copyparty/__main__.py`. The check should still come before the `win32` and `darwin` branches.
-    - The smoke test's "State stayed inside cpp" step catches this too.
+    - The smoke test's "State stayed inside pdd" step catches this too.
 
 4. Check copyparty's release assets are still named `copyparty.exe` and `copyparty-sfx.py`, and that the API still lists a `digest` for them:
     - `curl -s https://api.github.com/repos/9001/copyparty/releases/latest | grep -e '"name"' -e '"digest"'`
@@ -59,10 +59,10 @@ A checklist for keeping partydrop working, meant to be run every couple of month
 
 partydrop never updates the standalone Python on its own; it only replaces it when the venv breaks. To force a fresh one:
 
-1. Delete `cpp/python` and `cpp/venv`.
+1. Delete `pdd/python` and `pdd/venv`.
 2. Run partydrop. It downloads the current build and rebuilds the venv.
 
-To force copyparty or cloudflared to download again, delete its line from `cpp/versions.txt` (or delete the binary).
+To force copyparty or cloudflared to download again, delete its line from `pdd/versions.txt` (or delete the binary).
 
 ## Linting locally
 

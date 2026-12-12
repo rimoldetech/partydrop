@@ -10,11 +10,11 @@ partydrop is a launch-it-when-you-need-it tool. Every launch makes a new login, 
 
 ## What it does
 
-- Downloads copyparty and cloudflared into a `cpp/` folder next to the script, checks for new releases on every launch, and verifies each download against the SHA256 GitHub publishes for it.
+- Downloads copyparty and cloudflared into a `pdd/` folder next to the script, checks for new releases on every launch, and verifies each download against the SHA256 GitHub publishes for it.
 - Generates a fresh login every launch: a username of `admin_` plus six random lowercase letters or digits, and a 20-character password. copyparty's `usernames` option is on, so a login has to match both.
-- Shares the script's folder (and everything under it) with that login, or another folder you point it at with `-d` / `-Path`. The `cpp/` folder and the launcher scripts themselves are hidden from the web UI.
+- Shares the script's folder (and everything under it) with that login, or another folder you point it at with `-d` / `-Path`. The `pdd/` folder and the launcher scripts themselves are hidden from the web UI.
 - Optionally starts a Cloudflare quick tunnel, so people outside your network get a `https://something.trycloudflare.com` link. No Cloudflare account needed, but Cloudflare's terms apply (see [Cloudflare Tunnel](#cloudflare-tunnel)).
-- Keeps everything copyparty, cloudflared, Python and pip write inside `cpp/`. Nothing lands in your AppData, `~/.config`, `~/Library` or temp folders.
+- Keeps everything copyparty, cloudflared, Python and pip write inside `pdd/`. Nothing lands in your AppData, `~/.config`, `~/Library` or temp folders.
 - Checks for a new partydrop on every launch and offers to update itself (see [Updating partydrop](#updating-partydrop)).
 
 ## WARNING
@@ -36,7 +36,7 @@ Linux and macOS:
 - `wget` or `curl`. partydrop uses wget when it's there and falls back to curl, and the other way round if the first one fails.
 - `sha256sum`, `shasum` or `openssl` (macOS has `shasum` and `openssl` already)
 - `tar` and `gzip`
-- Python 3.10 or newer is used if you have it. If you don't, partydrop downloads a standalone Python into `cpp/python`, so this one is optional.
+- Python 3.10 or newer is used if you have it. If you don't, partydrop downloads a standalone Python into `pdd/python`, so this one is optional.
 - For the clipboard copy: `pbcopy` (built into macOS), or `wl-copy`, `xclip` or `xsel` on a Linux desktop. Also optional; without one, copy the login from the box.
 
 Both:
@@ -75,7 +75,7 @@ Run those from inside the folder you're going to share, and the script lands whe
 6. The username and password (and the tunnel URL, if you started one) are in the box it prints, and already on your clipboard.
 7. Open the address copyparty prints (or the tunnel URL) and log in with them.
 
-The first run takes a minute: it downloads copyparty, sets up a Python environment in `cpp/venv`, and installs Pillow and mutagen into it for thumbnails and media tags. Later runs start in a couple of seconds.
+The first run takes a minute: it downloads copyparty, sets up a Python environment in `pdd/venv`, and installs Pillow and mutagen into it for thumbnails and media tags. Later runs start in a couple of seconds.
 
 ## Flags
 
@@ -96,7 +96,7 @@ powershell -ExecutionPolicy Bypass -File .\partydrop.ps1 -Tunnel -Port 8080
 | `-l` | `-LocalOnly` | Listen on `127.0.0.1` (and `::1`) only. Nothing on the LAN can connect. |
 | `-p PORT` | `-Port PORT` | Listen port, default 3923 |
 | `-d DIR` | `-Path DIR` | Share `DIR` instead of the script's folder (see [Sharing a folder somewhere else](#sharing-a-folder-somewhere-else)) |
-| `-o` | `-Offline` | Skip the update checks and use what's already in `cpp/` |
+| `-o` | `-Offline` | Skip the update checks and use what's already in `pdd/` |
 | `-u` | `-Update` | Update partydrop without asking when a new version is out (see [Updating partydrop](#updating-partydrop)) |
 | `-n` | `-NoClipboard` | Don't copy the login to the clipboard |
 | `-r` | `-ReuseLogin` | Reuse the username and password from the last run instead of making new ones |
@@ -122,14 +122,14 @@ sh partydrop.sh -d ~/transfer
 powershell -ExecutionPolicy Bypass -File .\partydrop.ps1 -Path D:\Transfer
 ```
 
-The script and `cpp/` stay where they are. Only the shared folder changes, so one copy of partydrop can serve a different folder each time.
+The script and `pdd/` stay where they are. Only the shared folder changes, so one copy of partydrop can serve a different folder each time.
 
-Why bother? Because `cpp/` holds the config with the login in it. When `cpp/` sits inside the shared folder, partydrop hides it, and that's fine for the partydrop login. But it's still nested in the share, which is what copyparty warns about on Windows and macOS (more on that under [Your own copyparty settings](#your-own-copyparty-settings)). Share a folder outside the script's folder and `cpp/` isn't in the share at all.
+Why bother? Because `pdd/` holds the config with the login in it. When `pdd/` sits inside the shared folder, partydrop hides it, and that's fine for the partydrop login. But it's still nested in the share, which is what copyparty warns about on Windows and macOS (more on that under [Your own copyparty settings](#your-own-copyparty-settings)). Share a folder outside the script's folder and `pdd/` isn't in the share at all.
 
 - `DIR` can be relative; partydrop turns it into a full path and shows it in the box as "Sharing:".
-- copyparty writes nothing into `DIR` itself except what people upload. Its databases, thumbnails and state stay in `cpp/` as always.
-- If `DIR` contains the script's folder (its parent, say), `cpp/` and the scripts are inside the share again, and partydrop hides them at their place in it, the same as by default.
-- partydrop refuses `cpp/` itself and anything inside it, anything that isn't a folder, and paths copyparty can't read back from its config: two spaces followed by `#` (copyparty reads that as a comment), `${` (a placeholder to copyparty), or a space at the very end.
+- copyparty writes nothing into `DIR` itself except what people upload. Its databases, thumbnails and state stay in `pdd/` as always.
+- If `DIR` contains the script's folder (its parent, say), `pdd/` and the scripts are inside the share again, and partydrop hides them at their place in it, the same as by default.
+- partydrop refuses `pdd/` itself and anything inside it, anything that isn't a folder, and paths copyparty can't read back from its config: two spaces followed by `#` (copyparty reads that as a comment), `${` (a placeholder to copyparty), or a space at the very end.
 - It isn't remembered. Pass it every time, or the next launch shares the script's folder again.
 
 ## Connecting
@@ -156,9 +156,9 @@ When that happens, partydrop asks whether to download the latest copyparty and r
 
 Say no and partydrop stops. If you started it with `-o` / `-Offline`, it reminds you that the update checks are off, so start it again without that flag to get the fix.
 
-On Windows, if copyparty prints `*** hit enter to exit ***` when it stops, press Enter and partydrop's question comes right after. Current copyparty versions don't, because of a copyparty bug that loses the exit code on Windows; partydrop works around that by reading the advisory copyparty saved in `cpp/state/copyparty/`.
+On Windows, if copyparty prints `*** hit enter to exit ***` when it stops, press Enter and partydrop's question comes right after. Current copyparty versions don't, because of a copyparty bug that loses the exit code on Windows; partydrop works around that by reading the advisory copyparty saved in `pdd/state/copyparty/`.
 
-To see it happen, add this to `cpp/custom.conf`, which points copyparty at a test feed that flags every version:
+To see it happen, add this to `pdd/custom.conf`, which points copyparty at a test feed that flags every version:
 
 ```
 [global]
@@ -180,7 +180,7 @@ Update partydrop.sh now? [Y/n]
 Enter or `y` updates it, and `n` carries on with the version you have. On a yes, partydrop:
 
 1. Downloads the new script from the release and checks it against the SHA256 GitHub publishes, the same as copyparty and cloudflared. It also checks the version inside the file matches the release.
-2. Keeps a copy of the script you ran in `cpp/`, as `partydrop.sh.old` or `partydrop.ps1.old`.
+2. Keeps a copy of the script you ran in `pdd/`, as `partydrop.sh.old` or `partydrop.ps1.old`.
 3. Puts the new script in place of the old one, under the same name.
 4. Starts the new one right away with the same flags, so you end up where you were going, just on the new version.
 
@@ -191,9 +191,9 @@ If anything goes wrong along the way (a failed download, a checksum mismatch, a 
 - `-o` / `-Offline` skips the check, like the others. It can't be combined with `-u` / `-Update`.
 - Only the script you ran updates. If you keep both scripts together, the other one offers its own update the next time you run it. The README and changelog from the zip aren't updated.
 - Pre-releases are never offered. If you're testing a release candidate, you're offered the final release once it's out.
-- To go back, copy the `.old` file from `cpp/` over the script and run it with `-o` / `-Offline`, or it offers the update again.
+- To go back, copy the `.old` file from `pdd/` over the script and run it with `-o` / `-Offline`, or it offers the update again.
 
-ANY CHANGES YOU MADE TO THE SCRIPT ITSELF ARE REPLACED BY AN UPDATE. They're still in the `.old` copy, but only until the next update overwrites that. Put your copyparty settings in `cpp/custom.conf`, which updates never touch.
+ANY CHANGES YOU MADE TO THE SCRIPT ITSELF ARE REPLACED BY AN UPDATE. They're still in the `.old` copy, but only until the next update overwrites that. Put your copyparty settings in `pdd/custom.conf`, which updates never touch.
 
 ## Cloudflare Tunnel
 
@@ -205,23 +205,23 @@ Quick tunnels come with no uptime guarantee, Cloudflare can rate-limit them (the
 
 ## Your own copyparty settings
 
-copyparty can do a lot more than partydrop turns on: search, more accounts, extra folders shared from elsewhere, and so on. Those go in `cpp/custom.conf`.
+copyparty can do a lot more than partydrop turns on: search, more accounts, extra folders shared from elsewhere, and so on. Those go in `pdd/custom.conf`.
 
-partydrop rewrites `cpp/copyparty.conf` every launch, so don't edit that one; your changes would be gone next time. `custom.conf` is yours. partydrop creates it on the first launch, with a header explaining how it works and a few commented-out examples, and never touches it again. `copyparty.conf` includes it at the very end.
+partydrop rewrites `pdd/copyparty.conf` every launch, so don't edit that one; your changes would be gone next time. `custom.conf` is yours. partydrop creates it on the first launch, with a header explaining how it works and a few commented-out examples, and never touches it again. `copyparty.conf` includes it at the very end.
 
-1. Open `cpp/custom.conf` in Notepad, nano, or whichever editor you like.
+1. Open `pdd/custom.conf` in Notepad, nano, or whichever editor you like.
 2. Add your settings below the header, each block under a section header like `[global]`, `[accounts]` or `[/music]`.
 3. Stop partydrop and start it again, since copyparty only reads its config at startup.
 
 Every option is in copyparty's [example config](https://github.com/9001/copyparty/blob/hovudstraum/docs/example.conf).
 
-You can add global options, accounts and volumes, and a global option partydrop already sets, like `name`, takes your value instead. You can't take away what partydrop sets up: the shared folder at `/` and the hidden `cpp/` folder stay. Relative paths start from `cpp/`.
+You can add global options, accounts and volumes, and a global option partydrop already sets, like `name`, takes your value instead. You can't take away what partydrop sets up: the shared folder at `/` and the hidden `pdd/` folder stay. Relative paths start from `pdd/`.
 
 Deleting `custom.conf` gets you a fresh one with the header on the next launch.
 
-If you add accounts, give them their own volumes rather than access to `/`. On Windows and macOS, copyparty warns at startup about "nested volumes on a casefolding filesystem": with case-insensitive file names, it can't fully guarantee that someone with access to `/` can't reach a hidden subfolder by changing letter case. Only the partydrop login can see `/` by default, and it can see everything anyway, so there's no risk out of the box. An extra account with access to `/`, though, could possibly reach `cpp/copyparty.conf`, which holds the partydrop login. Sharing a folder outside the script's folder with `-d` / `-Path` takes `cpp/` out of the share, and the warning with it.
+If you add accounts, give them their own volumes rather than access to `/`. On Windows and macOS, copyparty warns at startup about "nested volumes on a casefolding filesystem": with case-insensitive file names, it can't fully guarantee that someone with access to `/` can't reach a hidden subfolder by changing letter case. Only the partydrop login can see `/` by default, and it can see everything anyway, so there's no risk out of the box. An extra account with access to `/`, though, could possibly reach `pdd/copyparty.conf`, which holds the partydrop login. Sharing a folder outside the script's folder with `-d` / `-Path` takes `pdd/` out of the share, and the warning with it.
 
-## What's in cpp/
+## What's in pdd/
 
 | Path | What it is |
 | --- | --- |
@@ -239,17 +239,28 @@ If you add accounts, give them their own volumes rather than access to `/`. On W
 | `partydrop.sh.old` / `partydrop.ps1.old` | The script as it was before the last update, only after an update |
 | `crt/`, `db/`, `hist/`, `ses.db`, `shares.db` | copyparty databases, thumbnails and sessions |
 
-Deleting `cpp/` resets everything. The next launch downloads it all again.
+Deleting `pdd/` resets everything. The next launch downloads it all again.
 
-The username and password stay in `cpp/copyparty.conf` after you stop partydrop. They're replaced on the next launch, unless you pass `-r` / `-ReuseLogin` to keep them.
+The username and password stay in `pdd/copyparty.conf` after you stop partydrop. They're replaced on the next launch, unless you pass `-r` / `-ReuseLogin` to keep them.
 
-## Upgrading from Launch-Cpp.ps1
+## Upgrading
+
+### From partydrop 1.x
+
+partydrop 2.0 keeps its files in `pdd/` instead of `cpp/`. It doesn't move or hide the old folder for you, so before the first launch of 2.0, do one of these:
+
+- Rename `cpp` to `pdd`. That keeps your `custom.conf` and saves downloading everything again. On Linux and macOS, the Python environment usually keeps working after the move; if it doesn't, partydrop notices and rebuilds it.
+- Or delete `cpp`. partydrop starts fresh in `pdd/`.
+
+IF YOU LEAVE `cpp/` WHERE IT IS, IT'S SHARED LIKE ANY OTHER FOLDER, old config and all.
+
+1.x has no self-update, so get 2.0 the same way you got 1.x (see [Getting it](#getting-it)). From 2.0 on, partydrop offers its own updates.
+
+### From Launch-Cpp.ps1
 
 1. Delete `Launch-Cpp.ps1`, since partydrop doesn't hide it from the web UI.
-2. Delete `cpp\APPDATA`, since partydrop keeps that state in `cpp\state` now.
+2. Delete the old `cpp` folder. partydrop keeps everything in `pdd` and downloads it fresh.
 3. Put `partydrop.ps1` where the old script was and run it.
-
-The first launch downloads copyparty again, because the old script never recorded which version it had.
 
 ## Environment variables
 
@@ -263,11 +274,11 @@ The first launch downloads copyparty again, because the old script never recorde
 
 "Could not check ... for updates (offline or rate-limited)" or "Could not check for a newer partydrop": partydrop keeps going with what it already has. If you hit the GitHub rate limit, wait an hour or set `PARTYDROP_GITHUB_TOKEN`.
 
-"cannot create a venv (Debian and Ubuntu need python3-venv for that)": partydrop downloads a standalone Python and carries on. If you'd rather use the system one, install `python3-venv` (or whichever package your distro uses), delete `cpp/venv` and `cpp/python`, and run it again.
+"cannot create a venv (Debian and Ubuntu need python3-venv for that)": partydrop downloads a standalone Python and carries on. If you'd rather use the system one, install `python3-venv` (or whichever package your distro uses), delete `pdd/venv` and `pdd/python`, and run it again.
 
-The tunnel fails twice: the last lines of `cpp/cf.log` are printed. Quick tunnels are a free Cloudflare service and sometimes just say no; wait a minute and try again, or answer `y` to run without the tunnel.
+The tunnel fails twice: the last lines of `pdd/cf.log` are printed. Quick tunnels are a free Cloudflare service and sometimes just say no; wait a minute and try again, or answer `y` to run without the tunnel.
 
-"curl failed (could not write the download into .../cpp/tmp ...)": curl couldn't save files inside partydrop's folder. Check free space and permissions first. If both look fine, a security policy is the likely cause: some AppArmor and SELinux setups stop programs like curl from writing into folders such as `~/bin`. Moving partydrop into an ordinary folder is the easy fix. partydrop tries wget first anyway and only falls back to curl, so this only shows up when wget is missing or failed too.
+"curl failed (could not write the download into .../pdd/tmp ...)": curl couldn't save files inside partydrop's folder. Check free space and permissions first. If both look fine, a security policy is the likely cause: some AppArmor and SELinux setups stop programs like curl from writing into folders such as `~/bin`. Moving partydrop into an ordinary folder is the easy fix. partydrop tries wget first anyway and only falls back to curl, so this only shows up when wget is missing or failed too.
 
 `-l` on a machine with IPv6 turned off: partydrop only binds `::1` when it can, so this works with `127.0.0.1` alone.
 
@@ -283,4 +294,4 @@ partydrop is an independent project. It isn't affiliated with, endorsed by or sp
 
 `cloudflared` is Cloudflare's software, released under the Apache 2.0 license, and downloaded unmodified from [Cloudflare's releases](https://github.com/cloudflare/cloudflared/releases). Cloudflare and Cloudflare Tunnel are trademarks or registered trademarks of Cloudflare, Inc. They're used here only to say what partydrop works with.
 
-Now partydrop is running, serving its folder on your LAN (and through the tunnel if you asked for one), with everything it touched sitting in `cpp/`. Ctrl+C when you're done.
+Now partydrop is running, serving its folder on your LAN (and through the tunnel if you asked for one), with everything it touched sitting in `pdd/`. Ctrl+C when you're done.
