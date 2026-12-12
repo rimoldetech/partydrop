@@ -11,7 +11,7 @@
 set -eu
 
 PD_VERSION=1.2.0
-PY_SERIES=3.13
+PY_SERIES=3.15
 api_base=${PARTYDROP_API_BASE:-https://api.github.com}
 
 port=3923
@@ -105,14 +105,12 @@ missing=""
 for c in uname mktemp sed tr dd tar gzip chmod mv rm mkdir sleep cat tail dirname basename; do
     command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
 done
-if command -v curl >/dev/null 2>&1; then
-    fetcher=curl
-elif command -v wget >/dev/null 2>&1; then
-    fetcher=wget
-else
-    fetcher=""
-    missing="$missing curl-or-wget"
-fi
+# Every downloader that's installed, in order of preference. fetch() falls
+# back to the next one when one fails.
+fetchers=""
+if command -v curl >/dev/null 2>&1; then fetchers=curl; fi
+if command -v wget >/dev/null 2>&1; then fetchers="$fetchers wget"; fi
+if [ -z "$fetchers" ]; then missing="$missing curl-or-wget"; fi
 if command -v sha256sum >/dev/null 2>&1; then
     hasher=sha256sum
 elif command -v shasum >/dev/null 2>&1; then
@@ -172,22 +170,67 @@ trap 'exit 143' TERM
 # --------------------------------------------------------------------------
 # Helpers
 # --------------------------------------------------------------------------
-fetch() { # url dest
-    case $fetcher in
-        curl) curl -fsSL --connect-timeout 15 --retry 2 -o "$2" "$1" ;;
-        wget) wget -q -T 15 -O "$2" "$1" ;;
+# fetch_with tool url dest [token] -> 0 on success, exit code in fetch_rc
+fetch_with() {
+    fetch_rc=0
+    case $1 in
+        curl)
+            if [ -n "${4:-}" ]; then
+                curl -fsSL --connect-timeout 15 --retry 2 \
+                    -H "Authorization: Bearer $4" -o "$3" "$2" || fetch_rc=$?
+            else
+                curl -fsSL --connect-timeout 15 --retry 2 -o "$3" "$2" || fetch_rc=$?
+            fi
+            ;;
+        wget)
+            if [ -n "${4:-}" ]; then
+                wget -q -T 15 --header "Authorization: Bearer $4" -O "$3" "$2" || fetch_rc=$?
+            else
+                wget -q -T 15 -O "$3" "$2" || fetch_rc=$?
+            fi
+            ;;
     esac
+    [ "$fetch_rc" -eq 0 ]
+}
+
+# fetch_reason tool exit-code -> what went wrong, in plain words
+fetch_reason() {
+    case $1:$2 in
+        curl:6 | wget:4) printf '%s' "could not look up the server name; check the internet connection and DNS" ;;
+        curl:7) printf '%s' "could not connect to the server" ;;
+        curl:22 | wget:8) printf '%s' "the server answered with an error, such as GitHub's rate limit" ;;
+        curl:23 | wget:3) printf '%s' "could not write the download into $cpp/tmp; check free space and permissions there. A security policy such as AppArmor or SELinux can also block this, especially for folders like ~/bin" ;;
+        curl:28) printf '%s' "the connection timed out" ;;
+        curl:35 | curl:60 | curl:77 | wget:5) printf '%s' "a TLS or certificate problem" ;;
+        *) printf 'exit code %s' "$2" ;;
+    esac
+}
+
+# fetch url dest [token]
+# Tries each downloader in turn. On failure, fetch_err says what went wrong
+# with each one.
+fetch() {
+    fetch_err=""
+    for f in $fetchers; do # unquoted on purpose: one word per downloader
+        rm -f -- "$2"
+        if fetch_with "$f" "$1" "$2" "${3:-}"; then
+            if [ -n "$fetch_err" ]; then
+                warn "$fetch_err; $f worked instead."
+            fi
+            fetch_err=""
+            return 0
+        fi
+        fetch_err="${fetch_err:+$fetch_err; }$f failed ($(fetch_reason "$f" "$fetch_rc"))"
+    done
+    rm -f -- "$2"
+    return 1
 }
 
 # GitHub API calls. PARTYDROP_GITHUB_TOKEN, when set, raises the API rate
 # limit (CI runners share IPs). It is only ever sent to api.github.com.
 fetch_api() { # url dest
     if [ -n "${PARTYDROP_GITHUB_TOKEN:-}" ] && [ "$api_base" = https://api.github.com ]; then
-        case $fetcher in
-            curl) curl -fsSL --connect-timeout 15 --retry 2 \
-                -H "Authorization: Bearer $PARTYDROP_GITHUB_TOKEN" -o "$2" "$1" ;;
-            wget) wget -q -T 15 --header "Authorization: Bearer $PARTYDROP_GITHUB_TOKEN" -O "$2" "$1" ;;
-        esac
+        fetch "$1" "$2" "$PARTYDROP_GITHUB_TOKEN"
     else
         fetch "$1" "$2"
     fi
@@ -281,7 +324,7 @@ unpack_tgz() { # archive destdir
 # name matches the glob $2. Sets rel_tag, rel_asset, rel_url, rel_digest.
 # rel_digest is "-" when GitHub has no digest for the asset.
 gh_release() {
-    rel_tag="" rel_asset="" rel_url="" rel_digest=""
+    rel_tag="" rel_asset="" rel_url="" rel_digest="" fetch_err=""
     json=$(mktemp "$TMPDIR/pd-api.XXXXXX")
     if ! fetch_api "$api_base/repos/$1/releases/latest" "$json"; then
         rm -f -- "$json"
@@ -341,11 +384,12 @@ check_release() {
         return 1
     fi
     if ! gh_release "$2" "$3"; then
+        why="${fetch_err:-GitHub sent an answer partydrop could not read}"
         if [ -e "$4" ]; then
-            warn "Could not check $2 for updates (offline or rate-limited). Using ${current:-the existing copy}."
+            warn "Could not check $2 for updates: $why. Using ${current:-the existing copy}."
             return 1
         fi
-        die "Could not reach the GitHub API for $2, and there is no local copy to fall back on."
+        die "Could not get the latest release of $2 from GitHub: $why. There is no local copy to fall back on."
     fi
     if [ -z "$rel_url" ]; then
         if [ -e "$4" ]; then
@@ -365,7 +409,7 @@ download_verified() {
     rm -f -- "$3"
     if ! fetch "$1" "$3"; then
         rm -f -- "$3"
-        warn "Download failed: $1"
+        warn "Download failed: $1: $fetch_err"
         return 1
     fi
     if [ "$2" = - ]; then
@@ -439,7 +483,7 @@ ensure_standalone_python() {
     [ "$offline" -eq 0 ] || die "No usable Python, and -o stops partydrop from downloading one."
     gh_release astral-sh/python-build-standalone \
         "cpython-$PY_SERIES.*-$triple-install_only_stripped.tar.gz" ||
-        die "Could not reach the GitHub API for python-build-standalone."
+        die "Could not get the latest python-build-standalone release from GitHub: ${fetch_err:-GitHub sent an answer partydrop could not read}."
     [ -n "$rel_url" ] || die "No Python $PY_SERIES build for $triple in python-build-standalone $rel_tag."
     info "Downloading standalone Python ($rel_asset)..."
     py_part=$cpp/tmp/python.tar.gz

@@ -10,8 +10,12 @@ A checklist for keeping partydrop working, meant to be run every couple of month
 
 ## The checklist
 
-1. Run the Lint and Smoke test workflows from the Actions tab (both have a manual "Run workflow" button). Smoke test downloads the real latest copyparty on all three OSes, so a green run already covers most of the list below.
-    - If it's red, the log says which step. Start there.
+1. Run the workflows from the Actions tab, each with its "Run workflow" button. A green run of all four already covers most of the list below.
+    - Lint: shellcheck, checkbashisms, PSScriptAnalyzer and the template check.
+    - Smoke test: the real latest copyparty on Linux, macOS and Windows (PowerShell 5.1 and 7), including the advisory stop.
+    - Extended test: a real Cloudflare tunnel, `-r`, `-l` and `-o` on the same four. A Cloudflare 429 skips the tunnel part.
+    - Distro test: `partydrop.sh` in plain openSUSE Tumbleweed, Fedora, Arch, Debian, Ubuntu (without `python3-venv`) and Alpine (BusyBox only, no Python) containers.
+    - If one is red, the log says which step. Start there.
 
 2. Check copyparty's config options still exist. Every option in `copyparty.conf.in` has to still be accepted: `p`, `i`, `crt-dir`, `dbpath`, `hist`, `ses-db`, `shr-db`, `name`, `shr`, `gsel`, `ui-filesz`, `snap-drop`, `usernames`, `site`, `rproxy`, `xff-hdr`.
     - Run `python3 cpp/copyparty-sfx.py --help | grep -e '--snap-drop'` (and so on) against a fresh download, or skim the release notes since the last check for "renamed" and "removed".
@@ -43,7 +47,7 @@ A checklist for keeping partydrop working, meant to be run every couple of month
 
 6. Check python-build-standalone:
     - Asset names still look like `cpython-3.13.<patch>+<tag>-<triple>-install_only_stripped.tar.gz`.
-    - Whether to move `PY_SERIES` in `partydrop.sh` to a newer Python. I'd move it once the next minor version has been out for about a year.
+    - Whether to move `PY_SERIES` in `partydrop.sh` to a newer Python. Move it once a new minor version is out and the Distro test workflow shows Pillow installing on it (its Ubuntu and Alpine jobs use the standalone build, the Alpine one on musl). That workflow is the check, not the calendar.
     - Pillow's minimum Python. If Pillow drops 3.10, raise the `(3, 10)` floor in `py_usable` to match, since an older Python would otherwise get an old Pillow.
 
 7. Check `actions/checkout` in both workflows is still on the current major version.
