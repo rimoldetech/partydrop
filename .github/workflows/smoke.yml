@@ -1,6 +1,8 @@
 # Starts partydrop for real on each OS (no tunnel), checks that copyparty
 # serves the share under the partydrop name, and checks that copyparty kept
-# its state inside cpp/. Downloads the latest copyparty on every run.
+# its state inside cpp/. Downloads the latest copyparty on every run. Also
+# checks sharing another folder (-d / -Path), what stays hidden, and
+# self-update against a fake GitHub (tools/fake_github_api.py).
 name: Smoke test
 
 on:
@@ -52,6 +54,137 @@ jobs:
           done
           if ls -d "${TMPDIR:-/tmp}"/pe-copyparty* "$HOME"/.cache/pe-copyparty* 2>/dev/null; then echo "sfx unpacked outside cpp/"; exit 1; fi
           ls -d cpp/tmp/pe-copyparty*
+
+      - name: Share another folder (-d), and what stays hidden
+        run: |
+          cat >"$RUNNER_TEMP/h.sh" <<'EOF'
+          fail() { echo "FAIL: $*"; exit 1; }
+          # start LOG ARGS...: launch in the background, set $pid and $log
+          start() {
+            log=$1; shift
+            sh ./partydrop.sh -T -n "$@" </dev/null >"$log" 2>&1 &
+            pid=$!
+          }
+          wait_up() {
+            for i in $(seq 1 90); do
+              curl -sf -o /dev/null http://127.0.0.1:3923/ && return 0
+              kill -0 "$pid" 2>/dev/null || return 1
+              sleep 2
+            done
+            return 1
+          }
+          stop() {
+            pkill -INT -f copyparty-sfx.py || true
+            wait "$pid" || true
+          }
+          field() { sed -n "s/^  $1: *//p" "$2" | head -n 1; }
+          # code PATH: HTTP status for PATH, logged in with the login from $log
+          code() { curl -s -o /dev/null -w '%{http_code}' -u "$(field User "$log"):$(field Pass "$log")" "http://127.0.0.1:3923$1"; }
+          EOF
+          . "$RUNNER_TEMP/h.sh"
+          out="$RUNNER_TEMP/outside dir"
+          mkdir -p "$out"
+          echo outside >"$out/outside.txt"
+          parent=$(basename "$PWD")
+
+          echo "::group::Default: cpp/ and the launchers hidden even from the admin"
+          start def.log
+          wait_up || { cat def.log; fail "copyparty never answered"; }
+          c_conf=$(code /cpp/copyparty.conf); c_sh=$(code /partydrop.sh); c_readme=$(code /README.md)
+          echo "case-changed /CPP/copyparty.conf (for information, see the README): $(code /CPP/copyparty.conf)"
+          stop; cat def.log
+          echo "::endgroup::"
+          [ "$c_conf" != 200 ] || fail "/cpp/copyparty.conf was served"
+          [ "$c_sh" != 200 ] || fail "/partydrop.sh was served"
+          [ "$c_readme" = 200 ] || fail "/README.md gave $c_readme"
+
+          echo "::group::-d to a folder outside the script folder, with a space in its name"
+          start out.log -d "$out"
+          wait_up || { cat out.log; fail "copyparty never answered with -d"; }
+          c_out=$(code /outside.txt); c_cpp=$(code /cpp/)
+          stop; cat out.log
+          echo "::endgroup::"
+          [ "$c_out" = 200 ] || fail "/outside.txt gave $c_out"
+          [ "$c_cpp" = 404 ] || fail "/cpp/ gave $c_cpp; there should be no cpp volume at all"
+          grep -qF "Sharing: $out" out.log || fail "banner doesn't show the -d folder"
+          if grep -q '^\[/cpp\]' cpp/copyparty.conf; then fail "masks written for a folder outside"; fi
+
+          echo "::group::-d to the parent: cpp/ hidden at its new place"
+          start par.log -d ..
+          wait_up || { cat par.log; fail "copyparty never answered with -d .."; }
+          c_conf=$(code "/$parent/cpp/copyparty.conf"); c_sh=$(code "/$parent/partydrop.sh"); c_readme=$(code "/$parent/README.md")
+          stop; cat par.log; sed -n '/^\[\/\]/,$p' cpp/copyparty.conf
+          echo "::endgroup::"
+          [ "$c_conf" != 200 ] || fail "/$parent/cpp/copyparty.conf was served"
+          [ "$c_sh" != 200 ] || fail "/$parent/partydrop.sh was served"
+          [ "$c_readme" = 200 ] || fail "/$parent/README.md gave $c_readme"
+
+          echo "::group::Refusals"
+          for args in "-d cpp" "-d cpp/state" "-d /nonexistent" "-o -u"; do
+            if sh ./partydrop.sh -T $args </dev/null >ref.log 2>&1; then fail "$args was accepted"; fi
+            cat ref.log
+          done
+          echo "::endgroup::"
+
+      - name: Self-update against a fake GitHub
+        run: |
+          . "$RUNNER_TEMP/h.sh"
+          out="$RUNNER_TEMP/outside dir"
+          srv="$RUNNER_TEMP/fake"
+          mkdir -p "$srv/repos/9001/copyparty/releases" "$srv/repos/rimoldetech/partydrop/releases" "$srv/dl"
+          # The real copyparty release, so cpp/ stays as it is.
+          curl -sSf -H "Authorization: Bearer $PARTYDROP_GITHUB_TOKEN" -o "$srv/repos/9001/copyparty/releases/latest" \
+            https://api.github.com/repos/9001/copyparty/releases/latest
+          sed 's/^PD_VERSION=.*/PD_VERSION=9.9.9/' partydrop.sh >"$srv/dl/partydrop.sh"
+          cp partydrop.sh "$RUNNER_TEMP/orig.sh"
+          good=$(shasum -a 256 "$srv/dl/partydrop.sh" | cut -d' ' -f1)
+          release() { # digest
+            printf '{"tag_name": "v9.9.9", "assets": [{"name": "partydrop.sh", "digest": "sha256:%s", "browser_download_url": "http://127.0.0.1:8765/dl/partydrop.sh"}]}\n' "$1" \
+              >"$srv/repos/rimoldetech/partydrop/releases/latest"
+          }
+          python3 tools/fake_github_api.py "$srv" 8765 2>fake.log &
+          fake=$!
+          export PARTYDROP_API_BASE=http://127.0.0.1:8765
+          sleep 2
+
+          echo "::group::No terminal and no -u: says so, doesn't update"
+          release "$good"
+          start u1.log
+          wait_up || { cat u1.log; fail "copyparty never answered"; }
+          stop; cat u1.log
+          echo "::endgroup::"
+          grep -q 'partydrop 9.9.9 is out (this is ' u1.log || fail "no notice"
+          grep -q 'No terminal to ask on, so not updating' u1.log || fail "no no-terminal note"
+          cmp -s partydrop.sh "$RUNNER_TEMP/orig.sh" || fail "script changed without -u"
+
+          echo "::group::Digest mismatch with -u: refuses, carries on"
+          release 0000000000000000000000000000000000000000000000000000000000000000
+          start u2.log -u
+          wait_up || { cat u2.log; fail "copyparty never answered"; }
+          stop; cat u2.log
+          echo "::endgroup::"
+          grep -q 'SHA256 mismatch' u2.log || fail "no mismatch warning"
+          cmp -s partydrop.sh "$RUNNER_TEMP/orig.sh" || fail "script changed after a mismatch"
+
+          echo "::group::-u with -d and -r: updates, keeps the flags across the restart"
+          release "$good"
+          start u3.log -u -r -d "$out"
+          wait_up || { cat u3.log; fail "copyparty never answered"; }
+          c_out=$(code /outside.txt)
+          stop; cat u3.log
+          echo "::endgroup::"
+          grep -q 'Updated partydrop.sh from .* to 9.9.9' u3.log || fail "no update message"
+          grep -q 'partydrop 9.9.9 (login reused from the last run)' u3.log || fail "new copy didn't run, or lost -r"
+          grep -qF "Sharing: $out" u3.log || fail "new copy lost -d"
+          [ "$c_out" = 200 ] || fail "/outside.txt gave $c_out after the update"
+          cmp -s partydrop.sh "$srv/dl/partydrop.sh" || fail "script wasn't replaced"
+          cmp -s cpp/partydrop.sh.old "$RUNNER_TEMP/orig.sh" || fail "no .old copy of the previous script"
+          [ -x partydrop.sh ] || fail "lost its permissions"
+          [ "$(grep -c 'is out' u3.log)" = 1 ] || fail "the new copy checked for updates again"
+
+          kill "$fake" || true
+          cp "$RUNNER_TEMP/orig.sh" partydrop.sh
+          rm -f cpp/partydrop.sh.old
 
       - name: Advisory stop (copyparty's test feed flags every version)
         timeout-minutes: 5
@@ -105,6 +238,164 @@ jobs:
           Get-Content cpp\versions.txt
           if (Test-Path "$env:APPDATA\copyparty") { throw 'copyparty wrote to %APPDATA%' }
           if (Get-ChildItem $env:TEMP -Filter '_MEI*' -ErrorAction SilentlyContinue) { throw 'PyInstaller unpacked into %TEMP%' }
+
+      - name: Share another folder (-Path), and what stays hidden
+        shell: pwsh
+        env:
+          PD_SHELL: ${{ matrix.shell }}
+        run: |
+          @'
+          function Fail([string]$Why) { throw "FAIL: $Why" }
+          # Starts partydrop in the background with no console, sets $p and $log.
+          function Start-Pd([string]$Log, [string[]]$Extra = @()) {
+            $null = New-Item -ItemType File -Path empty.txt -Force
+            $list = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '.\partydrop.ps1', '-NoTunnel', '-NoClipboard') + $Extra
+            $script:log = $Log
+            $script:p = Start-Process $env:PD_SHELL -PassThru -RedirectStandardInput empty.txt `
+              -RedirectStandardOutput $Log -RedirectStandardError "$Log.err" -ArgumentList $list
+            $null = $script:p.Handle
+          }
+          function Wait-Up {
+            for ($i = 0; $i -lt 90; $i++) {
+              try { $null = Invoke-WebRequest -UseBasicParsing -Uri http://127.0.0.1:3923/; return $true }
+              catch {
+                if ($script:p.HasExited) { return $false }
+                Start-Sleep -Seconds 2
+              }
+            }
+            return $false
+          }
+          function Stop-Pd {
+            Get-Process copyparty -ErrorAction SilentlyContinue | Stop-Process -Force
+            $null = $script:p.WaitForExit(60000)
+            Get-Content $script:log, "$($script:log).err" -ErrorAction SilentlyContinue
+          }
+          function Get-Field([string]$Name) {
+            foreach ($line in Get-Content $script:log) { if ($line -match "^  ${Name}: *(.+)$") { return $Matches[1].Trim() } }
+            return ''
+          }
+          # HTTP status for a path, logged in with the login from $log.
+          function Get-Code([string]$UrlPath) {
+            $cred = "$(Get-Field 'User'):$(Get-Field 'Pass')"
+            return (curl.exe -s -o NUL -w '%{http_code}' -u $cred "http://127.0.0.1:3923$UrlPath")
+          }
+          '@ | Set-Content -Path "$env:RUNNER_TEMP\h.ps1"
+          . "$env:RUNNER_TEMP\h.ps1"
+          $out = Join-Path $env:RUNNER_TEMP 'outside dir'
+          $null = New-Item -ItemType Directory -Force -Path $out
+          Set-Content -Path (Join-Path $out 'outside.txt') -Value 'outside'
+          $parent = Split-Path -Leaf (Get-Location).Path
+
+          Write-Host '::group::Default: cpp\ and the launchers hidden even from the admin'
+          Start-Pd -Log def.log
+          if (-not (Wait-Up)) { Stop-Pd; Fail 'copyparty never answered' }
+          $cConf = Get-Code '/cpp/copyparty.conf'; $cPs = Get-Code '/partydrop.ps1'; $cReadme = Get-Code '/README.md'
+          Write-Host "case-changed /CPP/copyparty.conf (for information, see the README): $(Get-Code '/CPP/copyparty.conf')"
+          Stop-Pd
+          Write-Host '::endgroup::'
+          if ($cConf -eq '200') { Fail '/cpp/copyparty.conf was served' }
+          if ($cPs -eq '200') { Fail '/partydrop.ps1 was served' }
+          if ($cReadme -ne '200') { Fail "/README.md gave $cReadme" }
+
+          Write-Host '::group::-Path to a folder outside the script folder, with a space in its name'
+          Start-Pd -Log out.log -Extra @('-Path', "`"$out`"")
+          if (-not (Wait-Up)) { Stop-Pd; Fail 'copyparty never answered with -Path' }
+          $cOut = Get-Code '/outside.txt'; $cCpp = Get-Code '/cpp/'
+          Stop-Pd
+          Write-Host '::endgroup::'
+          if ($cOut -ne '200') { Fail "/outside.txt gave $cOut" }
+          if ($cCpp -ne '404') { Fail "/cpp/ gave $cCpp; there should be no cpp volume at all" }
+          if (-not (Select-String -Path out.log -SimpleMatch "Sharing: $out" -Quiet)) { Fail "banner doesn't show the -Path folder" }
+          if (Select-String -Path cpp\copyparty.conf -Pattern '^\[/cpp\]' -Quiet) { Fail 'masks written for a folder outside' }
+
+          Write-Host '::group::-Path to the parent: cpp\ hidden at its new place'
+          Start-Pd -Log par.log -Extra @('-Path', '..')
+          if (-not (Wait-Up)) { Stop-Pd; Fail 'copyparty never answered with -Path ..' }
+          $cConf = Get-Code "/$parent/cpp/copyparty.conf"; $cPs = Get-Code "/$parent/partydrop.ps1"; $cReadme = Get-Code "/$parent/README.md"
+          Stop-Pd
+          Get-Content cpp\copyparty.conf | Select-Object -Skip 25
+          Write-Host '::endgroup::'
+          if ($cConf -eq '200') { Fail "/$parent/cpp/copyparty.conf was served" }
+          if ($cPs -eq '200') { Fail "/$parent/partydrop.ps1 was served" }
+          if ($cReadme -ne '200') { Fail "/$parent/README.md gave $cReadme" }
+
+          Write-Host '::group::Refusals'
+          foreach ($extra in @(@('-Path', 'cpp'), @('-Path', 'cpp\state'), @('-Path', 'C:\nonexistent'), @('-Offline', '-Update'))) {
+            $text = & $env:PD_SHELL -NoProfile -ExecutionPolicy Bypass -File .\partydrop.ps1 -NoTunnel @extra 2>&1 | Out-String
+            Write-Host $text
+            if ($LASTEXITCODE -ne 1) { Fail "$extra gave exit code $LASTEXITCODE" }
+            if ($text -notmatch 'Error:') { Fail "$extra gave no error" }
+          }
+          Write-Host '::endgroup::'
+
+      - name: Self-update against a fake GitHub
+        shell: pwsh
+        env:
+          PD_SHELL: ${{ matrix.shell }}
+        run: |
+          . "$env:RUNNER_TEMP\h.ps1"
+          $out = Join-Path $env:RUNNER_TEMP 'outside dir'
+          $srv = Join-Path $env:RUNNER_TEMP 'fake'
+          foreach ($d in @('repos\9001\copyparty\releases', 'repos\rimoldetech\partydrop\releases', 'dl')) {
+            $null = New-Item -ItemType Directory -Force -Path (Join-Path $srv $d)
+          }
+          # The real copyparty release, so cpp\ stays as it is.
+          curl.exe -sSf -H "Authorization: Bearer $env:PARTYDROP_GITHUB_TOKEN" -o "$srv\repos\9001\copyparty\releases\latest" `
+            https://api.github.com/repos/9001/copyparty/releases/latest
+          if ($LASTEXITCODE -ne 0) { Fail 'could not fetch the copyparty release' }
+          $orig = Join-Path $env:RUNNER_TEMP 'orig.ps1'
+          Copy-Item partydrop.ps1 $orig
+          $newText = [IO.File]::ReadAllText((Resolve-Path partydrop.ps1)) -replace "(?m)^\`$PdVersion = '[^']*'", "`$`$PdVersion = '9.9.9'"
+          $newFile = Join-Path $srv 'dl\partydrop.ps1'
+          [IO.File]::WriteAllText($newFile, $newText, (New-Object System.Text.UTF8Encoding $false))
+          $good = (Get-FileHash $newFile -Algorithm SHA256).Hash.ToLowerInvariant()
+          function Set-FakeRelease([string]$Digest) {
+            $json = '{"tag_name": "v9.9.9", "assets": [{"name": "partydrop.ps1", "digest": "sha256:' + $Digest + '", "browser_download_url": "http://127.0.0.1:8765/dl/partydrop.ps1"}]}'
+            [IO.File]::WriteAllText((Join-Path $srv 'repos\rimoldetech\partydrop\releases\latest'), $json)
+          }
+          function Test-SameFile([string]$A, [string]$B) { (Get-FileHash $A).Hash -eq (Get-FileHash $B).Hash }
+          $fake = Start-Process python -PassThru -ArgumentList 'tools/fake_github_api.py', "`"$srv`"", '8765' `
+            -RedirectStandardError fake.log -RedirectStandardOutput fake.out.log
+          $env:PARTYDROP_API_BASE = 'http://127.0.0.1:8765'
+          Start-Sleep -Seconds 3
+
+          Write-Host '::group::No console and no -Update: says so, does not update'
+          Set-FakeRelease -Digest $good
+          Start-Pd -Log u1.log
+          if (-not (Wait-Up)) { Stop-Pd; Fail 'copyparty never answered' }
+          Stop-Pd
+          Write-Host '::endgroup::'
+          if (-not (Select-String -Path u1.log -SimpleMatch 'partydrop 9.9.9 is out (this is ' -Quiet)) { Fail 'no notice' }
+          if (-not (Select-String -Path u1.log -SimpleMatch 'No console to ask on, so not updating' -Quiet)) { Fail 'no no-console note' }
+          if (-not (Test-SameFile partydrop.ps1 $orig)) { Fail 'script changed without -Update' }
+
+          Write-Host '::group::Digest mismatch with -Update: refuses, carries on'
+          Set-FakeRelease -Digest ('0' * 64)
+          Start-Pd -Log u2.log -Extra @('-Update')
+          if (-not (Wait-Up)) { Stop-Pd; Fail 'copyparty never answered' }
+          Stop-Pd
+          Write-Host '::endgroup::'
+          if (-not (Select-String -Path u2.log -SimpleMatch 'SHA256 mismatch' -Quiet)) { Fail 'no mismatch warning' }
+          if (-not (Test-SameFile partydrop.ps1 $orig)) { Fail 'script changed after a mismatch' }
+
+          Write-Host '::group::-Update with -Path and -ReuseLogin: updates, keeps the parameters across the restart'
+          Set-FakeRelease -Digest $good
+          Start-Pd -Log u3.log -Extra @('-Update', '-ReuseLogin', '-Path', "`"$out`"")
+          if (-not (Wait-Up)) { Stop-Pd; Fail 'copyparty never answered' }
+          $cOut = Get-Code '/outside.txt'
+          Stop-Pd
+          Write-Host '::endgroup::'
+          if (-not (Select-String -Path u3.log -Pattern 'Updated partydrop.ps1 from .* to 9\.9\.9' -Quiet)) { Fail 'no update message' }
+          if (-not (Select-String -Path u3.log -SimpleMatch 'partydrop 9.9.9 (login reused from the last run)' -Quiet)) { Fail "new copy didn't run, or lost -ReuseLogin" }
+          if (-not (Select-String -Path u3.log -SimpleMatch "Sharing: $out" -Quiet)) { Fail 'new copy lost -Path' }
+          if ($cOut -ne '200') { Fail "/outside.txt gave $cOut after the update" }
+          if (-not (Test-SameFile partydrop.ps1 $newFile)) { Fail "script wasn't replaced" }
+          if (-not (Test-SameFile cpp\partydrop.ps1.old $orig)) { Fail 'no .old copy of the previous script' }
+          if (@(Select-String -Path u3.log -SimpleMatch 'is out').Count -ne 1) { Fail 'the new copy checked for updates again' }
+
+          Stop-Process -Id $fake.Id -Force -ErrorAction SilentlyContinue
+          Copy-Item $orig partydrop.ps1 -Force
+          Remove-Item cpp\partydrop.ps1.old -Force
 
       - name: Advisory stop (copyparty's test feed flags every version)
         shell: pwsh

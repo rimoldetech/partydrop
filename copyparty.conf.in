@@ -28,12 +28,9 @@
   @USERNAME@: @PASSWORD@
 
 [/]
-  ..
+  @SHARE@
   accs:
     A: @USERNAME@
-
-[/cpp]
-  .
 
 @MASK_LINES@
 % custom.conf

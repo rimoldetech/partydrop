@@ -24,8 +24,14 @@
 .PARAMETER Port
     Port to listen on. Default 3923.
 
+.PARAMETER Path
+    Share this folder instead of the one the script sits in.
+
 .PARAMETER Offline
     Skip the update checks and use whatever is already in cpp\.
+
+.PARAMETER Update
+    Update partydrop itself without asking when a new version is out.
 
 .PARAMETER NoClipboard
     Do not copy the login (and tunnel URL) to the clipboard.
@@ -45,7 +51,9 @@ param(
     [switch]$LocalOnly,
     [ValidateRange(1, 65535)]
     [int]$Port = 3923,
+    [string]$Path,
     [switch]$Offline,
+    [switch]$Update,
     [switch]$NoClipboard,
     [switch]$ReuseLogin,
     [switch]$Help
@@ -56,24 +64,30 @@ $ErrorActionPreference = 'Stop'
 # The progress bar makes Invoke-WebRequest many times slower in 5.1.
 $ProgressPreference = 'SilentlyContinue'
 
-$PdVersion = '1.2.0'
+$PdVersion = '1.3.0'
 $ApiBase = 'https://api.github.com'
 if ($env:PARTYDROP_API_BASE) { $ApiBase = $env:PARTYDROP_API_BASE }
+
+# The parameters as given, for starting the new copy after an update.
+$script:LaunchParams = @{}
+foreach ($key in $PSBoundParameters.Keys) { $script:LaunchParams[$key] = $PSBoundParameters[$key] }
 
 if ($Help) {
     Write-Host @"
 partydrop $PdVersion
 
-Usage: partydrop.ps1 [-Tunnel | -NoTunnel] [-LocalOnly] [-Port PORT] [-Offline] [-NoClipboard] [-ReuseLogin] [-Help]
+Usage: partydrop.ps1 [-Tunnel | -NoTunnel] [-LocalOnly] [-Port PORT] [-Path DIR] [-Offline | -Update] [-NoClipboard] [-ReuseLogin] [-Help]
 
-Shares the folder this script sits in with copyparty, over the LAN and
-optionally through a Cloudflare quick tunnel.
+Shares the folder this script sits in (or DIR) with copyparty, over the LAN
+and optionally through a Cloudflare quick tunnel.
 
   -Tunnel      start the tunnel without asking
   -NoTunnel    skip the tunnel without asking
   -LocalOnly   local only: listen on 127.0.0.1 and ::1, no LAN access
   -Port PORT   port to listen on (default 3923)
+  -Path DIR    share DIR instead of the folder this script sits in
   -Offline     skip update checks, use what is already in cpp\
+  -Update      update partydrop without asking when a new version is out
   -NoClipboard do not copy the login to the clipboard
   -ReuseLogin  reuse the username and password from the last run
   -Help        show this help
@@ -96,6 +110,10 @@ if ($Tunnel -and $NoTunnel) {
     Write-Host 'Error: -Tunnel and -NoTunnel cannot be used together.' -ForegroundColor Red
     exit 1
 }
+if ($Offline -and $Update) {
+    Write-Host 'Error: -Offline and -Update cannot be used together.' -ForegroundColor Red
+    exit 1
+}
 
 # Older Windows PowerShell 5.1 installs may not offer TLS 1.2 to GitHub.
 try {
@@ -111,7 +129,9 @@ catch {
 $script:Root = $PSScriptRoot
 if (-not $script:Root) { $script:Root = (Get-Location).Path }
 $script:SelfName = 'partydrop.ps1'
+$script:SelfPath = $PSCommandPath
 if ($PSCommandPath) { $script:SelfName = Split-Path -Leaf $PSCommandPath }
+$script:SelfRepo = 'rimoldetech/partydrop'
 $script:Cpp = Join-Path $script:Root 'cpp'
 $script:StateDir = Join-Path $script:Cpp 'state'
 $script:TmpDir = Join-Path $script:Cpp 'tmp'
@@ -135,6 +155,14 @@ $script:OfflineMode = $Offline.IsPresent
 $script:LocalOnlyMode = $LocalOnly.IsPresent
 $script:ClipboardMode = -not $NoClipboard.IsPresent
 $script:ReuseMode = $ReuseLogin.IsPresent
+$script:UpdateMode = $Update.IsPresent
+$script:ShareGiven = $PSBoundParameters.ContainsKey('Path')
+$script:ShareArg = $Path
+# Set by Resolve-ShareFolder.
+$script:Share = $script:Root
+$script:ShareIsRoot = $true
+$script:MaskOn = $true
+$script:MaskPrefix = ''
 
 # Every path copyparty.exe (and the PyInstaller loader inside it) would write
 # to outside cpp\. Saved first and restored on exit, so the console keeps its
@@ -406,6 +434,175 @@ function Read-SavedLogin {
     return $false
 }
 
+# True when copyparty can read the text back from its config as is. copyparty
+# cuts a line at "  #" (a comment), strips trailing spaces, and treats ${...}
+# in a volume path as a per-user placeholder.
+function Test-ConfigSafe([string]$Text) {
+    if ($Text.Contains('  #') -or $Text.Contains('${') -or $Text.Contains("`n") -or $Text.Contains("`r")) { return $false }
+    return ($Text -eq $Text.TrimEnd())
+}
+
+# A full path without a trailing backslash, except for a drive root (C:\).
+function Get-NormalPath([string]$Dir) {
+    $full = [IO.Path]::GetFullPath($Dir)
+    if ($full.Length -gt 3 -and $full.EndsWith('\')) { $full = $full.TrimEnd('\') }
+    return $full
+}
+
+# True when $Child is $Parent or inside it. Windows paths ignore case.
+function Test-PathInside([string]$Child, [string]$Parent) {
+    if ([string]::Equals($Child, $Parent, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    $prefix = $Parent
+    if (-not $prefix.EndsWith('\')) { $prefix += '\' }
+    return $Child.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
+}
+
+# Sets the shared folder from -Path. MaskOn is true when cpp\ is inside it, so
+# cpp\ and the launchers need hiding; MaskPrefix is where they sit, relative to
+# it ('' when the shared folder is the script folder).
+function Resolve-ShareFolder {
+    if (-not $script:ShareGiven) { return }
+    if (-not $script:ShareArg) { throw '-Path needs a folder.' }
+    $item = Get-Item -LiteralPath $script:ShareArg -Force -ErrorAction SilentlyContinue
+    if ($null -eq $item -or $item -isnot [IO.DirectoryInfo]) { throw "-Path: not a folder: $($script:ShareArg)" }
+    $full = Get-NormalPath -Dir $item.FullName
+    $root = Get-NormalPath -Dir $script:Root
+    if (Test-PathInside -Child $full -Parent (Join-Path $root 'cpp')) {
+        throw "-Path: cannot share cpp\ or a folder inside it, since that's where the login is kept: $full"
+    }
+    $script:Share = $full
+    if ([string]::Equals($full, $root, [StringComparison]::OrdinalIgnoreCase)) { return }
+    $script:ShareIsRoot = $false
+    if (Test-PathInside -Child $root -Parent $full) {
+        $start = $full.Length
+        if (-not $full.EndsWith('\')) { $start++ }
+        $script:MaskPrefix = $root.Substring($start).Replace('\', '/') + '/'
+    }
+    else {
+        $script:MaskOn = $false
+    }
+    if (-not (Test-ConfigSafe -Text $full)) {
+        throw "-Path: copyparty cannot read this path from its config (it has two spaces before a #, a `${, or ends in a space): $full"
+    }
+    if (-not (Test-ConfigSafe -Text $script:MaskPrefix)) {
+        throw "-Path: copyparty cannot read the path to the script folder from its config (it has two spaces before a #, a `${, or ends in a space): $($script:MaskPrefix)"
+    }
+}
+
+# X.Y.Z or X.Y.Z-something, with or without a leading v, as three numbers and
+# the pre-release label. $null for anything else.
+function Split-PdVersion([string]$Text) {
+    $m = [regex]::Match($Text, '^v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:-(.+))?$')
+    if (-not $m.Success) { return $null }
+    return [pscustomobject]@{
+        Parts = @([decimal]$m.Groups[1].Value, [decimal]$m.Groups[2].Value, [decimal]$m.Groups[3].Value)
+        Pre   = $m.Groups[4].Value
+    }
+}
+
+# True when version $Candidate is newer than $Current. A release beats its own
+# pre-releases (1.3.0 is newer than 1.3.0-rc2), and rc10 comes after rc9.
+function Test-NewerVersion([string]$Candidate, [string]$Current) {
+    $a = Split-PdVersion -Text $Candidate
+    $b = Split-PdVersion -Text $Current
+    if ($null -eq $a -or $null -eq $b) { return $false }
+    for ($i = 0; $i -lt 3; $i++) {
+        if ($a.Parts[$i] -ne $b.Parts[$i]) { return ($a.Parts[$i] -gt $b.Parts[$i]) }
+    }
+    if (-not $a.Pre) { return [bool]$b.Pre }
+    if (-not $b.Pre) { return $false }
+    $ma = [regex]::Match($a.Pre, '^([^0-9]*)([0-9]+)$')
+    $mb = [regex]::Match($b.Pre, '^([^0-9]*)([0-9]+)$')
+    if ($ma.Success -and $mb.Success -and $ma.Groups[1].Value -ceq $mb.Groups[1].Value) {
+        return ([decimal]$ma.Groups[2].Value -gt [decimal]$mb.Groups[2].Value)
+    }
+    return ([string]::CompareOrdinal($a.Pre, $b.Pre) -gt 0)
+}
+
+# Checks GitHub for a newer partydrop and, on a yes (or -Update), replaces this
+# script with it. The old one goes to cpp\ as a .old copy. Returns $true when
+# replaced, for Invoke-Main to start the new copy.
+function Invoke-SelfUpdate {
+    if ($env:PARTYDROP_JUST_UPDATED) {
+        # This is the new copy, started by the old one a moment ago.
+        [Environment]::SetEnvironmentVariable('PARTYDROP_JUST_UPDATED', $null, 'Process')
+        return $false
+    }
+    if ($script:OfflineMode -or -not $script:SelfPath) { return $false }
+    try {
+        $rel = Get-LatestRelease -Repo $script:SelfRepo -Pattern 'partydrop.ps1'
+    }
+    catch {
+        Write-Warn "Could not check for a newer partydrop: $($_.Exception.Message)"
+        return $false
+    }
+    $newVersion = $rel.Tag
+    if ($newVersion.StartsWith('v')) { $newVersion = $newVersion.Substring(1) }
+    if (-not (Test-NewerVersion -Candidate $newVersion -Current $PdVersion)) { return $false }
+    Write-Info "partydrop $newVersion is out (this is $PdVersion). What's new: https://github.com/$($script:SelfRepo)/releases/tag/$($rel.Tag)"
+    if (-not $rel.Url) {
+        Write-Warn "That release has no partydrop.ps1 attached. Carrying on with $PdVersion."
+        return $false
+    }
+    if (-not $script:UpdateMode) {
+        if (-not (Test-InteractiveInput)) {
+            Write-Info 'No console to ask on, so not updating. Use -Update to update without asking.'
+            return $false
+        }
+        if (-not (Read-YesNo -Prompt "Update $($script:SelfName) now? [Y/n]" -DefaultYes $true)) { return $false }
+    }
+    $download = Join-Path $script:TmpDir 'pd-self.ps1'
+    if (-not (Invoke-VerifiedDownload -Url $rel.Url -Digest $rel.Digest -OutFile $download)) {
+        Write-Warn "Could not download partydrop $newVersion. Carrying on with $PdVersion."
+        return $false
+    }
+    $backup = Join-Path $script:Cpp "$($script:SelfName).old"
+    try {
+        $gotVersion = ''
+        $pattern = '^\$PdVersion = ' + "'([^']*)'"
+        foreach ($line in [IO.File]::ReadAllLines($download)) {
+            $m = [regex]::Match($line, $pattern)
+            if ($m.Success) {
+                $gotVersion = $m.Groups[1].Value
+                break
+            }
+        }
+        if ($gotVersion -ne $newVersion) {
+            $gotText = 'no version at all'
+            if ($gotVersion) { $gotText = $gotVersion }
+            Write-Warn "The downloaded partydrop.ps1 says it is $gotText, not $newVersion. Not updating."
+            return $false
+        }
+        try {
+            Copy-Item -LiteralPath $script:SelfPath -Destination $backup -Force
+        }
+        catch {
+            Write-Warn "Could not keep a copy of the current script in cpp\, so not updating. ($($_.Exception.Message))"
+            return $false
+        }
+        # PowerShell reads the whole script before running it and doesn't
+        # keep the file open, so it can be overwritten while it runs.
+        try {
+            Copy-Item -LiteralPath $download -Destination $script:SelfPath -Force
+        }
+        catch {
+            Write-Warn "Could not replace $($script:SelfPath). ($($_.Exception.Message))"
+            try {
+                Copy-Item -LiteralPath $backup -Destination $script:SelfPath -Force
+            }
+            catch {
+                Write-Warn "Could not put the old script back either. The copy in $backup is the old version."
+            }
+            return $false
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue
+    }
+    Write-Info "Updated $($script:SelfName) from $PdVersion to $newVersion. The old one is in cpp\$($script:SelfName).old. Starting the new one..."
+    return $true
+}
+
 function Write-TunnelTerm {
     Write-Info "The tunnel is a Cloudflare quick tunnel. Starting one means agreeing to Cloudflare's terms: https://www.cloudflare.com/website-terms/"
 }
@@ -566,12 +763,9 @@ $script:ConfTemplate = @'
   @USERNAME@: @PASSWORD@
 
 [/]
-  ..
+  @SHARE@
   accs:
     A: @USERNAME@
-
-[/cpp]
-  .
 
 @MASK_LINES@
 % custom.conf
@@ -624,17 +818,25 @@ function Write-CopypartyConfig {
     $siteLine = '# no tunnel'
     if ($script:TunnelUrl) { $siteLine = "site: $($script:TunnelUrl)/" }
 
-    # One masking volume per launcher next to this script. A volume pointing
-    # at a file that does not exist would make copyparty create a folder.
+    # Hides cpp\ and the launchers when they sit inside the shared folder. One
+    # masking volume per launcher that exists: a volume pointing at a file
+    # that does not exist would make copyparty create a folder by that name.
     $masks = New-Object System.Text.StringBuilder
-    $seen = @{}
-    foreach ($name in @($script:SelfName, 'partydrop.sh', 'partydrop.ps1')) {
-        if ($seen.ContainsKey($name)) { continue }
-        $seen[$name] = $true
-        if (Test-Path -LiteralPath (Join-Path $script:Root $name) -PathType Leaf) {
-            [void]$masks.Append("[/$name]`n  ../$name`n`n")
+    if ($script:MaskOn) {
+        $prefix = $script:MaskPrefix
+        [void]$masks.Append("[/$($prefix)cpp]`n  .`n`n")
+        $seen = @{}
+        foreach ($name in @($script:SelfName, 'partydrop.sh', 'partydrop.ps1')) {
+            if ($seen.ContainsKey($name)) { continue }
+            $seen[$name] = $true
+            if (Test-Path -LiteralPath (Join-Path $script:Root $name) -PathType Leaf) {
+                [void]$masks.Append("[/$prefix$name]`n  ../$name`n`n")
+            }
         }
     }
+    # Relative to cpp\ for the script folder, as in 1.2.0.
+    $shareLine = '..'
+    if (-not $script:ShareIsRoot) { $shareLine = $script:Share }
 
     $text = ($script:ConfTemplate -replace "`r`n", "`n")
     $text = $text.Replace('@PORT@', [string]$script:PortNumber)
@@ -643,14 +845,31 @@ function Write-CopypartyConfig {
     $text = $text.Replace('@PASSWORD@', $script:AdminSecret)
     $text = $text.Replace('@SITE_LINE@', $siteLine)
     $text = $text.Replace('@MASK_LINES@', $masks.ToString())
+    $text = $text.Replace('@SHARE@', $shareLine)
     if (-not $text.EndsWith("`n")) { $text += "`n" }
     # Out-File -Encoding utf8 in 5.1 would put a BOM in front of [global].
     [IO.File]::WriteAllText($script:ConfFile, $text, $script:Utf8NoBom)
 }
 
 function Invoke-Main {
+    Resolve-ShareFolder
     foreach ($dir in @($script:Cpp, $script:StateDir, $script:TmpDir)) {
         if (-not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Force -Path $dir) }
+    }
+
+    if (Invoke-SelfUpdate) {
+        # The same parameters, -Path as a full path. -Update is left off: the
+        # new copy skips its own update check.
+        $params = @{}
+        foreach ($key in $script:LaunchParams.Keys) {
+            if ($key -ne 'Update') { $params[$key] = $script:LaunchParams[$key] }
+        }
+        if ($script:ShareGiven) { $params['Path'] = $script:Share }
+        $env:PARTYDROP_JUST_UPDATED = '1'
+        $global:LASTEXITCODE = 0
+        & $script:SelfPath @params
+        $script:ExitCode = $global:LASTEXITCODE
+        return
     }
 
     foreach ($name in $script:EnvNames) {
@@ -720,7 +939,7 @@ function Invoke-Main {
     else {
         Write-Host "  partydrop $PdVersion (session only)" -ForegroundColor Yellow
     }
-    Write-Host "  Sharing: $($script:Root)" -ForegroundColor Yellow
+    Write-Host "  Sharing: $($script:Share)" -ForegroundColor Yellow
     Write-Host "  User:    $($script:AdminUser)" -ForegroundColor Green
     Write-Host "  Pass:    $($script:AdminSecret)" -ForegroundColor Green
     if ($script:TunnelUrl) {
