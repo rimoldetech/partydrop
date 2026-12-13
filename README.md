@@ -4,6 +4,8 @@ partydrop shares the folder it sits in (or one you point it at) using [copyparty
 
 Drop the script in a folder, run it, move your files, hit Ctrl+C. That's the whole lifecycle.
 
+On Android? [partydrop for Android](https://github.com/rimoldetech/partydrop-droid) is a native app with the same options as these scripts. It's still early.
+
 ## Not for permanent deployments
 
 partydrop is a launch-it-when-you-need-it tool. Every launch makes a new login, the tunnel URL changes every time, and nothing about it is built to run unattended for weeks. If you want an always-on file server, install copyparty properly using [its own docs](https://github.com/9001/copyparty#quickstart) and put it behind a real reverse proxy.

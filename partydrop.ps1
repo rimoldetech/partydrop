@@ -64,7 +64,7 @@ $ErrorActionPreference = 'Stop'
 # The progress bar makes Invoke-WebRequest many times slower in 5.1.
 $ProgressPreference = 'SilentlyContinue'
 
-$PdVersion = '2.0.0'
+$PdVersion = '2.0.1'
 $ApiBase = 'https://api.github.com'
 if ($env:PARTYDROP_API_BASE) { $ApiBase = $env:PARTYDROP_API_BASE }
 
@@ -179,6 +179,20 @@ function Write-Info([string]$Message) {
 
 function Write-Warn([string]$Message) {
     Write-Host "Warning: $Message" -ForegroundColor Yellow
+}
+
+# One line of cloudflared's log, with its ERR level in red and WRN in yellow
+# so the reason a tunnel failed stands out. Same colours as partydrop for
+# Android.
+function Write-CfLine([string]$Line) {
+    if ($Line -match '^(\S+ )(ERR|WRN)( .*)?$') {
+        $colour = if ($Matches[2] -eq 'ERR') { 'Red' } else { 'Yellow' }
+        Write-Host "  $($Matches[1])" -NoNewline
+        Write-Host $Matches[2] -ForegroundColor $colour -NoNewline
+        Write-Host "$($Matches[3])"
+    } else {
+        Write-Host "  $Line"
+    }
 }
 
 function Get-VersionTag([string]$Key) {
@@ -386,7 +400,7 @@ function Open-Tunnel {
     }
     Write-Warn 'Could not start the Cloudflare tunnel. Last lines of pdd\cf.log:'
     if (Test-Path -LiteralPath $script:CfLog) {
-        Get-Content -LiteralPath $script:CfLog -Tail 5 | ForEach-Object { Write-Host "  $_" }
+        Get-Content -LiteralPath $script:CfLog -Tail 5 | ForEach-Object { Write-CfLine $_ }
     }
     return ''
 }

@@ -10,7 +10,7 @@
 
 set -eu
 
-PD_VERSION=2.0.0
+PD_VERSION=2.0.1
 PY_SERIES=3.15
 api_base=${PARTYDROP_API_BASE:-https://api.github.com}
 self_repo=rimoldetech/partydrop
@@ -902,8 +902,29 @@ start_tunnel() { # 0 with tunnel_url set, 1 after two failed attempts
         fi
     done
     warn "Could not start the Cloudflare tunnel. Last lines of pdd/cf.log:"
-    tail -n 5 -- "$cf_log" >&2 || :
+    show_cf_tail
     return 1
+}
+
+# Prints the last lines of cloudflared's log to stderr with its ERR level in
+# red and WRN in yellow, so the reason a tunnel failed stands out. Same colours
+# as partydrop for Android. Plain when stderr isn't a terminal.
+show_cf_tail() {
+    tail -n 5 -- "$cf_log" 2>/dev/null | while IFS= read -r line; do
+        stamp=${line%% *}
+        rest=${line#* }
+        level=${rest%% *}
+        case $level in
+        ERR) colour=$c_err ;;
+        WRN) colour=$c_warn ;;
+        *) colour="" ;;
+        esac
+        if [ -n "$colour" ] && [ "$rest" != "$line" ]; then
+            printf '%s %s%s%s%s\n' "$stamp" "$colour" "$level" "$c_eoff" "${rest#"$level"}"
+        else
+            printf '%s\n' "$line"
+        fi
+    done >&2
 }
 
 # --------------------------------------------------------------------------
