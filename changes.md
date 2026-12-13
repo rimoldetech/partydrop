@@ -1,5 +1,12 @@
 # Changes
 
+2026.12.13 - 2.0.1, coloured tunnel errors, Android pointer
+
+* When the tunnel can't start, the last lines of `pdd/cf.log` show cloudflared's ERR level in red and WRN in yellow, so the reason stands out. Plain when the output isn't a terminal, as with the rest of partydrop's colours
+* README points to partydrop for Android (rimoldetech/partydrop-droid)
+
+Reasons for changes: matching the colours partydrop for Android uses for cloudflared's lines, and letting people know the app exists.
+
 2026.12.11 - 2.0.0, pdd folder, share another folder, self-update
 
 * BREAKING: partydrop's own folder is now `pdd/` instead of `cpp/`, to go with the partydrop name, and short so tab completion goes straight to the script. An existing `cpp/` isn't moved or hidden: rename it to `pdd` or delete it before the first launch, or it's shared like any other folder. The README has an "Upgrading from partydrop 1.x" section
