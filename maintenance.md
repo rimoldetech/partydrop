@@ -17,7 +17,7 @@ A checklist for keeping partydrop working, meant to be run every couple of month
     - Distro test: `partydrop.sh` in plain openSUSE Tumbleweed, Fedora, Arch, Debian, Ubuntu (without `python3-venv`) and Alpine (BusyBox only, no Python) containers.
     - If one is red, the log says which step. Start there.
 
-2. Check copyparty's config options still exist. Every option in `copyparty.conf.in` has to still be accepted: `p`, `i`, `crt-dir`, `dbpath`, `hist`, `ses-db`, `shr-db`, `name`, `shr`, `gsel`, `ui-filesz`, `snap-drop`, `usernames`, `site`, `rproxy`, `xff-hdr`.
+2. Check copyparty's config options still exist. Every option in `copyparty.conf.in` has to still be accepted: `p`, `i`, `crt-dir`, `dbpath`, `hist`, `ses-db`, `shr-db`, `name`, `shr`, `gsel`, `ui-filesz`, `snap-drop`, `usernames`, `site`, `u2sz`, `rproxy`, `xff-hdr`.
     - Run `python3 pdd/copyparty-sfx.py --help | grep -e '--snap-drop'` (and so on) against a fresh download, or skim the release notes since the last check for "renamed" and "removed".
     - If one changed, edit `copyparty.conf.in`, copy the change into the embedded templates in both launchers, and run `sh tools/check-template.sh`.
     - Also check the `% file` include syntax still works, since that's how `copyparty.conf` pulls in `custom.conf`: `grep -n 'startswith("% ")' copyparty/authsrv.py` in the copyparty repo.

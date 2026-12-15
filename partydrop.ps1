@@ -64,7 +64,7 @@ $ErrorActionPreference = 'Stop'
 # The progress bar makes Invoke-WebRequest many times slower in 5.1.
 $ProgressPreference = 'SilentlyContinue'
 
-$PdVersion = '2.0.1'
+$PdVersion = '2.0.2'
 $ApiBase = 'https://api.github.com'
 if ($env:PARTYDROP_API_BASE) { $ApiBase = $env:PARTYDROP_API_BASE }
 
@@ -763,6 +763,11 @@ $script:ConfTemplate = @'
   snap-drop: 10080
   usernames
   @SITE_LINE@
+  # Through a tunnel, uploads go in 1 MiB requests. Cloudflare holds each
+  # request before passing it on, and copyparty's uploader gives up 9 seconds
+  # after it has sent one, so when several uploads share the tunnel, bigger
+  # requests time out and get retried. Set u2sz in custom.conf to override.
+  @UPLOAD_LINE@
 
   rproxy: -1
   xff-hdr: cf-connecting-ip
@@ -831,6 +836,9 @@ function Write-CopypartyConfig {
 
     $siteLine = '# no tunnel'
     if ($script:TunnelUrl) { $siteLine = "site: $($script:TunnelUrl)/" }
+    # 1 MiB upload requests through a tunnel; see the comment in the template.
+    $uploadLine = "# no tunnel: copyparty's default upload request size"
+    if ($script:TunnelUrl) { $uploadLine = 'u2sz: 1' }
 
     # Hides pdd\ and the launchers when they sit inside the shared folder. One
     # masking volume per launcher that exists: a volume pointing at a file
@@ -858,6 +866,7 @@ function Write-CopypartyConfig {
     $text = $text.Replace('@USERNAME@', $script:AdminUser)
     $text = $text.Replace('@PASSWORD@', $script:AdminSecret)
     $text = $text.Replace('@SITE_LINE@', $siteLine)
+    $text = $text.Replace('@UPLOAD_LINE@', $uploadLine)
     $text = $text.Replace('@MASK_LINES@', $masks.ToString())
     $text = $text.Replace('@SHARE@', $shareLine)
     if (-not $text.EndsWith("`n")) { $text += "`n" }

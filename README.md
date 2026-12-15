@@ -205,6 +205,8 @@ Starting a tunnel means agreeing to Cloudflare's [Website and Online Services Te
 
 Quick tunnels come with no uptime guarantee, Cloudflare can rate-limit them (the "429" message in [Troubleshooting](#troubleshooting)), and its startup message says it may investigate how they're used. That's fine for a quick transfer, and one more reason partydrop isn't for permanent setups. For a tunnel that has to stay up, use a named tunnel on your own Cloudflare account; partydrop doesn't set those up.
 
+With the tunnel on, partydrop has copyparty upload in 1 MiB requests (`u2sz: 1`). Cloudflare holds each upload request before passing it down the tunnel, and copyparty's uploader gives up on a request 9 seconds after it has sent it. With several uploads sharing the tunnel, bigger requests don't reach your machine in time, and they get dropped and retried over and over. Small requests always make it. Uploads on your LAN are a little slower while the tunnel is on; with it off, copyparty uses its usual request size. A `u2sz` line in `pdd/custom.conf` overrides it.
+
 ## Your own copyparty settings
 
 copyparty can do a lot more than partydrop turns on: search, more accounts, extra folders shared from elsewhere, and so on. Those go in `pdd/custom.conf`.
