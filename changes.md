@@ -1,5 +1,12 @@
 # Changes
 
+2026.12.15 - 2.0.2, tunnel uploads
+
+* With the tunnel on, copyparty uploads in 1 MiB requests (`u2sz: 1`). Cloudflare holds each upload request before passing it down the tunnel, and copyparty's uploader gives up 9 seconds after sending one, so several uploads at once through the tunnel kept timing out and retrying. Without the tunnel, copyparty's usual request size
+* New `@UPLOAD_LINE@` placeholder in `copyparty.conf.in`; `u2sz` in `pdd/custom.conf` still overrides it
+
+Reasons for changes: uploads through the tunnel failed with six at once, on Windows and on Android, while the LAN never did. 1 MiB requests fixed it in testing.
+
 2026.12.13 - 2.0.1, coloured tunnel errors, Android pointer
 
 * When the tunnel can't start, the last lines of `pdd/cf.log` show cloudflared's ERR level in red and WRN in yellow, so the reason stands out. Plain when the output isn't a terminal, as with the rest of partydrop's colours

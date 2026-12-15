@@ -10,7 +10,7 @@
 
 set -eu
 
-PD_VERSION=2.0.1
+PD_VERSION=2.0.2
 PY_SERIES=3.15
 api_base=${PARTYDROP_API_BASE:-https://api.github.com}
 self_repo=rimoldetech/partydrop
@@ -951,6 +951,11 @@ cat <<'PARTYDROP_CONF'
   snap-drop: 10080
   usernames
   @SITE_LINE@
+  # Through a tunnel, uploads go in 1 MiB requests. Cloudflare holds each
+  # request before passing it on, and copyparty's uploader gives up 9 seconds
+  # after it has sent one, so when several uploads share the tunnel, bigger
+  # requests time out and get retried. Set u2sz in custom.conf to override.
+  @UPLOAD_LINE@
 
   rproxy: -1
   xff-hdr: cf-connecting-ip
@@ -1051,6 +1056,14 @@ write_config() {
                     printf '%ssite: %s/\n' "$indent" "$tunnel_url"
                 else
                     printf '%s# no tunnel\n' "$indent"
+                fi
+                ;;
+            *@UPLOAD_LINE@*)
+                indent=${line%%@UPLOAD_LINE@*}
+                if [ -n "$tunnel_url" ]; then
+                    printf '%su2sz: 1\n' "$indent"
+                else
+                    printf "%s# no tunnel: copyparty's default upload request size\n" "$indent"
                 fi
                 ;;
             *@SHARE@*)
