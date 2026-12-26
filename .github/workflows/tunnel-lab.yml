@@ -1,0 +1,43 @@
+# Measures uploads through a quick tunnel. Lab branch only, never merged.
+name: Tunnel lab
+on:
+  push:
+    branches: [claude/tunnel-lab]
+permissions:
+  contents: read
+concurrency:
+  group: tunnel-lab
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: lab
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          go build -o lab . && ./runner-setup.sh
+          curl -fsSL -o cloudflared https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-amd64
+          chmod +x cloudflared && ./cloudflared --version
+      - name: Probe
+        run: |
+          sudo ip netns exec srv ./lab sink -l :21000 >sink.log 2>&1 &
+          url=$(./tunnel.sh) || { rc=$?; [ $rc = 9 ] && { echo "::warning::rate limited"; exit 0; }; exit $rc; }
+          grep -o 'location=[a-z0-9]* protocol=[a-z0-9]*' cf.log || true
+          p() { timeout 300 ./lab probe -u "$url" -stats http://10.99.0.2:21000 "$@" || true; }
+          ./rate.sh 0
+          p -name free-1x32 -n 1 -mb 32
+          ./rate.sh 10
+          p -name r10-1x32 -n 1 -mb 32
+          p -name r10-6x1 -n 6 -mb 1
+          p -name r10-6x8 -n 6 -mb 8
+          p -name r10-1x32-abort3 -n 1 -mb 32 -abort 3s
+          p -name r10-1x90 -n 1 -mb 90
+          ./rate.sh 0
+          p -name slowread-1x32 -n 1 -mb 32 -slow 1024
+      - name: Logs
+        if: always()
+        run: grep -v 'trycloudflare' cf.log | tail -40; tail -5 sink.log
