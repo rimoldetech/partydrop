@@ -1,0 +1,1 @@
+(function(){var p=XMLHttpRequest.prototype,d=Object.getOwnPropertyDescriptor(p,'timeout');if(!d||!d.set)return;Object.defineProperty(p,'timeout',{configurable:true,enumerable:true,get:d.get,set:function(v){d.set.call(this,v&&this.bsize&&this.bsent>=this.bsize?v+300000:v)}})})();

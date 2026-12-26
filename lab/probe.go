@@ -40,9 +40,20 @@ type counter struct {
 	last int64
 	size int64
 	full chan struct{}
+	rate int // KiB/s, 0 is unlimited
+	t0   time.Time
 }
 
 func (c *counter) Read(p []byte) (int, error) {
+	if c.rate > 0 {
+		if c.t0.IsZero() {
+			c.t0 = time.Now()
+		}
+		if len(p) > 16384 {
+			p = p[:16384]
+		}
+		time.Sleep(time.Duration(float64(c.n)/float64(c.rate*1024)*float64(time.Second)) - time.Since(c.t0))
+	}
 	n, err := c.r.Read(p)
 	c.n += int64(n)
 	t := ms()
@@ -122,6 +133,7 @@ func probe(args []string) {
 	n := fs.Int("n", 1, "requests at once")
 	mb := fs.Float64("mb", 8, "MiB each")
 	slow := fs.Int("slow", 0, "KiB/s each request is read at by the origin")
+	up := fs.Int("up", 0, "KiB/s each request is sent at by the client")
 	abort := fs.Duration("abort", 0, "give up this long after the body is sent")
 	wait := fs.Duration("wait", 0, "origin waits this long before answering")
 	name := fs.String("name", "", "")
@@ -159,7 +171,7 @@ func probe(args []string) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			full := make(chan struct{})
-			cr := &counter{r: bytes.NewReader(body), mu: &mu, rec: recs[i], size: size, full: full}
+			cr := &counter{r: bytes.NewReader(body), mu: &mu, rec: recs[i], size: size, full: full, rate: *up}
 			rq, _ := http.NewRequestWithContext(ctx, "POST", *u+"/up", io.NopCloser(cr))
 			rq.ContentLength = size
 			rq.Header.Set("X-Id", id)
@@ -192,7 +204,7 @@ func probe(args []string) {
 	srv := map[string]*rec{}
 	json.NewDecoder(r.Body).Decode(&srv)
 	r.Body.Close()
-	fmt.Printf("== %s: %d x %.1f MiB slow=%d abort=%v wait=%v\n", *name, *n, *mb, *slow, *abort, *wait)
+	fmt.Printf("== %s: %d x %.1f MiB slow=%d up=%d abort=%v wait=%v\n", *name, *n, *mb, *slow, *up, *abort, *wait)
 	for i, c := range recs {
 		s := srv[c.ID]
 		if s == nil {
