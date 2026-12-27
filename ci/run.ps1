@@ -1,5 +1,5 @@
 # Console, path and API tests for partydrop.ps1. Prints one "R <id> ..." line per result.
-param([string]$Shell = 'powershell')
+param([string]$Shell = 'powershell', [string]$Only = '^(C8|P3|F2|N2)')
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 $repo = Split-Path -Parent $PSScriptRoot
 $T = 'C:\Rt'; $null = New-Item -ItemType Directory -Force -Path $T, "$T\bin", "$T\srv", "$T\mytemp"
@@ -38,6 +38,7 @@ $srv1 = Start-Process python -PassThru -WindowStyle Hidden -ArgumentList "`"$rep
 $srv2 = Start-Process python -PassThru -WindowStyle Hidden -ArgumentList '-I', "`"$repo\ci\fake.py`"", '8799' -RedirectStandardError "$T\srv2.log" -RedirectStandardOutput "$T\srv2.out"
 
 [IO.File]::WriteAllText("$T\stuck.ps1", ". '$PSScriptRoot\funcs.ps1' -Script '$repo\partydrop.ps1'; `$PdVersion='2.0.2'; `$ErrorActionPreference='Stop'; `$ProgressPreference='SilentlyContinue'; `$t=Get-Date; `$r=Invoke-VerifiedDownload -Url 'http://127.0.0.1:8799/dl/stall' -Digest 'x' -OutFile '$T\stuck.part' 3>&1; `"`$r after `$([int]((Get-Date)-`$t).TotalSeconds)s`"")
+for ($i = 0; $i -lt 40; $i++) { if ((curl.exe -s -m 2 -o NUL -w '%{http_code}' http://127.0.0.1:8799/hdr) -eq '200') { break }; Start-Sleep -Milliseconds 500 }
 $stuckAt = Get-Date; $stuck = Start-Process $Shell -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File $T\stuck.ps1" -RedirectStandardOutput "$T\stuck.out" -RedirectStandardError "$T\stuck.err"
 # --- helpers
 function New-Root([string]$Dir, [switch]$Empty, [string]$Feed = 'none') {
@@ -73,7 +74,7 @@ $v.loc = (Get-Location).Path; $v.eap = "$global:ErrorActionPreference"; $v.tls =
 '@)
 function Snap([int]$P, [string]$Id) { Remove-Item "$T\$Id.txt" -ErrorAction Ignore; $null = Con type $P "& $T\snap.ps1 $T\$Id.txt"; for ($i = 0; $i -lt 30 -and -not (Test-Path "$T\$Id.txt"); $i++) { Start-Sleep -Milliseconds 500 }; if (Test-Path "$T\$Id.txt") { Start-Sleep -Milliseconds 300; return [IO.File]::ReadAllText("$T\$Id.txt") }; return 'NO-PROMPT' }
 
-function Case([string]$Name, [scriptblock]$Body) { Sec $Name; try { & $Body } catch { Res "$Name ERROR $($_.Exception.Message) @ $($_.InvocationInfo.ScriptLineNumber)" } finally { KillAll } }
+function Case([string]$Name, [scriptblock]$Body) { if ($Name -notmatch $Only) { return }; Sec $Name; try { & $Body } catch { Res "$Name ERROR $($_.Exception.Message) @ $($_.InvocationInfo.ScriptLineNumber)" } finally { KillAll } }
 
 Case 'C1 ctrl+c while serving, twice in one console' {
   $d = "$T\c1"; New-Root $d; $p = Open-Shell $d
@@ -222,11 +223,43 @@ Case 'N1 name variants' {
     $ls = Get-ChildItem "$d\share"; $f = "$d\share\somelongname.txt"
     Res "N1 [$j] $(([regex]::Matches($o, '(handshake|chunk|final) \d+') | % { $_.Value }) -join ' ') n=$($ls.Count) t=$(if (Test-Path $f) { [IO.File]::ReadAllText($f).Length } else { '-' })" }
 }
+Case 'C8 ctrl+c with the output sent elsewhere' {
+  $k = 0
+  foreach ($tail in '| Tee-Object x.log', '> x.log', '*> x.log') { $k++; $d = "$T\c8-$k"; New-Root $d; $p = Open-Shell $d; $port = 5100 + $k
+    $null = Con type $p ".\partydrop.ps1 -Offline -Tunnel -NoClipboard -Port $port $tail"; $u = Up $port; Start-Sleep 2
+    $null = Con ctrlc $p; Start-Sleep 7; Res "C8 [$k] up=$u after $(Procs $d) $(Snap $p "c8$k")"; Kill-Tree $p }
+}
+Case 'P3 port taken on IPv6' {
+  [IO.File]::WriteAllText("$T\hold6.py", "import http.server,socketserver,socket,sys`nclass H(http.server.BaseHTTPRequestHandler):`n  def do_GET(s): s.send_response(200); s.send_header('Content-Length','5'); s.end_headers(); s.wfile.write(b'OTHER')`n  def log_message(s,*a): pass`nclass S(socketserver.ThreadingTCPServer):`n  allow_reuse_address=False`n  address_family=socket.AF_INET6`nS((sys.argv[1],int(sys.argv[2])),H).serve_forever()`n")
+  $port = 5110
+  foreach ($addr in '::', '::1') { $port++; $d = "$T\p3-$port"; New-Root $d
+    $h = Start-Process python -PassThru -WindowStyle Hidden -ArgumentList '-I', "$T\hold6.py", $addr, $port; Start-Sleep 2
+    $p = Open-Shell $d; $null = Con type $p ".\partydrop.ps1 -Offline -Tunnel -NoClipboard -Port $port"; Start-Sleep 14
+    $who = foreach ($x in 'localhost', '127.0.0.1', '[::1]') { $b = (curl.exe -s -m 5 "http://${x}:$port/") -join ' '; if ($b -eq 'OTHER') { "$x=other" } elseif ($b) { "$x=copyparty" } else { "$x=none" } }
+    Res "P3 held=$addr $($who -join ' ') $(Procs $d)"; Screen $p 4; $null = Con type $p ''; Start-Sleep 4; Res "P3 held=$addr after-enter $(Procs $d)"
+    Stop-Process -Id $h.Id -Force; Kill-Tree $p }
+}
+Case 'F2 brackets, everything already downloaded' {
+  $d = "$T\f2 [b]"; New-Root $d
+  $o = '' | & $Shell -NoProfile -ExecutionPolicy Bypass -File "$d\partydrop.ps1" -Offline -Tunnel -NoClipboard -Port 5120 2>&1 | Out-String
+  Res "F2 rc=$LASTEXITCODE $((($o -split "`n") | ? { $_ -match 'Error|Warning' } | Select-Object -First 2 | % { $_.Trim() }) -join ' // ')"
+}
+Case 'N2 open file' {
+  $k = 0
+  foreach ($hold in $false, $true) { $k++; $d = "$T\n2-$k"; $port = 5130 + $k; $null = New-Item -ItemType Directory -Force "$d\share", "$d\w"; $f = "$d\share\somelongname.txt"; [IO.File]::WriteAllText($f, 'original')
+    [IO.File]::WriteAllText("$d\w\c.conf", "[global]`n  p: $port`n  i: 127.0.0.1`n  usernames`n[accounts]`n  u: p`n[/]`n  ../share`n  accs:`n    A: u`n[/somelongname.txt]`n  ../share/somelongname.txt`n")
+    $env:XDG_CONFIG_HOME = "$d\w"; $q = Start-Process "$T\bin\copyparty.exe" -PassThru -WindowStyle Hidden -WorkingDirectory "$d\w" -ArgumentList '-c', 'c.conf'; $u = Up $port; $env:XDG_CONFIG_HOME = $null
+    $lk = $null; if ($hold) { $lk = [IO.File]::Open($f, 'Open', 'Read', 'Read') }
+    $env:CRED = 'u:p'; $sn = (New-Object -ComObject Scripting.FileSystemObject).GetFile($f).ShortName
+    $o = (python -I "$PSScriptRoot\post.py" "http://127.0.0.1:$port/" $sn 'v1' true) -join ' ; '
+    if ($lk) { $lk.Dispose() }
+    Res "N2 [$k] up=$u $(([regex]::Matches($o, '(handshake|chunk|final) \d+') | % { $_.Value }) -join ' ') n=$(@(Get-ChildItem "$d\share" -File).Count) t=$(if (Test-Path $f) { [IO.File]::ReadAllText($f).Length } else { '-' })"; KillAll }
+}
 Case 'G1 API answers' {
   & $Shell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\api-run.ps1" -Script "$repo\partydrop.ps1" -Work "$T\api" -FakePort 8799 | % { Write-Host "  $_" }
 }
 Case 'D1 default permissions of a new folder' { Res "D1 $((Get-Acl "$T\c1\pdd").Sddl)" }
-$left = 330 - ((Get-Date) - $stuckAt).TotalSeconds; if ($left -gt 0 -and -not $stuck.HasExited) { Start-Sleep -Seconds $left }
+$left = 345 - ((Get-Date) - $stuckAt).TotalSeconds; if ($left -gt 0 -and -not $stuck.HasExited) { Start-Sleep -Seconds $left }
 Res "D2 stuck download: finished=$($stuck.HasExited) after=$([int]((Get-Date) - $stuckAt).TotalSeconds)s $((Get-Content "$T\stuck.out", "$T\stuck.err" -ErrorAction SilentlyContinue) -join ' ')"
 Stop-Process -Id $stuck.Id -Force -ErrorAction SilentlyContinue
 Stop-Process -Id $srv1.Id, $srv2.Id -Force -ErrorAction SilentlyContinue
