@@ -9,9 +9,9 @@ R "env shell=$Shell $(& $Shell -NoProfile -Command '$PSVersionTable.PSVersion.To
 
 # --- tools
 $csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-& $csc /nologo /target:exe "/out:$T\bin\con.exe" "$PSScriptRoot\con.cs"; & $csc /nologo /target:exe "/out:$T\bin\stub.exe" "$PSScriptRoot\stub.cs"
+& $csc /nologo /target:exe "/out:$T\bin\winkeys.exe" "$PSScriptRoot\winkeys.cs"; & $csc /nologo /target:exe "/out:$T\bin\stub.exe" "$PSScriptRoot\stub.cs"
 if (-not (Test-Path "$T\bin\stub.exe")) { throw 'compile failed' }
-function Con { $o = & "$T\bin\con.exe" @args 2>&1; return ($o -join "`n") }
+function Con { $o = & "$T\bin\winkeys.exe" @args 2>&1; return ($o -join "`n") }
 # The real copyparty.exe, by direct URL so the API isn't needed.
 curl.exe -sSfL -o "$T\bin\copyparty.exe" https://github.com/9001/copyparty/releases/download/v1.20.29/copyparty.exe
 R "copyparty size=$((Get-Item "$T\bin\copyparty.exe").Length)"
@@ -37,6 +37,8 @@ foreach ($s in 'same', 'newcp', 'selfup') {
 $srv1 = Start-Process python -PassThru -WindowStyle Hidden -ArgumentList "`"$repo\tools\fake_github_api.py`"", "$T\srv", '8765' -RedirectStandardError "$T\srv1.log" -RedirectStandardOutput "$T\srv1.out"
 $srv2 = Start-Process python -PassThru -WindowStyle Hidden -ArgumentList '-I', "`"$repo\ci\fake.py`"", '8799' -RedirectStandardError "$T\srv2.log" -RedirectStandardOutput "$T\srv2.out"
 
+[IO.File]::WriteAllText("$T\stuck.ps1", ". '$PSScriptRoot\funcs.ps1' -Script '$repo\partydrop.ps1'; `$PdVersion='2.0.2'; `$ErrorActionPreference='Stop'; `$ProgressPreference='SilentlyContinue'; `$t=Get-Date; `$r=Invoke-VerifiedDownload -Url 'http://127.0.0.1:8799/dl/stall' -Digest 'x' -OutFile '$T\stuck.part' 3>&1; `"`$r after `$([int]((Get-Date)-`$t).TotalSeconds)s`"")
+$stuckAt = Get-Date; $stuck = Start-Process $Shell -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File $T\stuck.ps1" -RedirectStandardOutput "$T\stuck.out" -RedirectStandardError "$T\stuck.err"
 # --- helpers
 function New-Root([string]$Dir, [switch]$Empty, [string]$Feed = 'none') {
   $null = [IO.Directory]::CreateDirectory("$Dir\pdd"); [IO.File]::Copy("$repo\partydrop.ps1", "$Dir\partydrop.ps1", $true); [IO.File]::WriteAllText("$Dir\hello.txt", 'hello')
@@ -58,7 +60,7 @@ function Procs([string]$Dir) {
 function KillAll { Get-Process copyparty, cloudflared -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500 }
 function Screen([int]$ConPid, [int]$Tail = 12) { $x = (Con screen $ConPid) -split "`n" | % { $_.TrimEnd() } | ? { $_ }; ($x | Select-Object -Last $Tail) | % { Write-Host "    | $_" } }
 function WaitScreen([int]$ConPid, [string]$Text, [int]$Sec = 30) { $end = (Get-Date).AddSeconds($Sec); while ((Get-Date) -lt $end) { if ((Con screen $ConPid).Contains($Text)) { return $true }; Start-Sleep -Milliseconds 500 }; return $false }
-function Open-Shell([string]$Dir) { $p = [int](Con spawn $Dir "$Shell -NoProfile -ExecutionPolicy Bypass -NoExit -Command `"Remove-Item env:XDG_CONFIG_HOME -ErrorAction Ignore; `$env:TEMP='$T\mytemp'; `$env:PARTYDROP_API_BASE='$web/same'; 'READY'`""); $null = WaitScreen $p 'READY'; Start-Sleep 1; return $p }
+function Open-Shell([string]$Dir) { $p = [int](Con spawn $Dir "$Shell -NoProfile -ExecutionPolicy Bypass -NoExit -Command `"Remove-Module PSReadLine -ErrorAction Ignore; Remove-Item env:XDG_CONFIG_HOME -ErrorAction Ignore; `$env:TEMP='$T\mytemp'; `$env:PARTYDROP_API_BASE='$web/same'; 'READY'`""); $null = WaitScreen $p 'READY'; Start-Sleep 1; return $p }
 function Kill-Tree([int]$P) { taskkill.exe /f /t /pid $P 2>&1 | Out-Null; KillAll }
 function Login([string]$Dir) { $m = [regex]::Match([IO.File]::ReadAllText("$Dir\pdd\copyparty.conf"), '(?m)^\[accounts\]\n  (\S+): (\S+)'); return "$($m.Groups[1].Value):$($m.Groups[2].Value)" }
 function Code([string]$Dir, [int]$Port, [string]$Url) { return (curl.exe -s -m 8 -o NUL -w '%{http_code}' -u (Login $Dir) "http://127.0.0.1:$Port$Url") }
@@ -102,6 +104,11 @@ Case 'C4 ctrl+c while waiting for the tunnel' {
   $null = Con type $p '$env:STUB_CF="slow"'; $null = Con type $p '.\partydrop.ps1 -Offline -Tunnel -NoClipboard -Port 5004'; $w = WaitScreen $p 'attempt 1 of 2'; Start-Sleep 3
   $a = Procs $d; $null = Con ctrlc $p; Start-Sleep 5
   R "C4 waiting=$w during $a after $(Procs $d) $(Snap $p s4)"; Kill-Tree $p
+}
+Case 'C7 cloudflared stops after giving the URL' {
+  $d = "$T\c7"; New-Root $d; $p = Open-Shell $d
+  $null = Con type $p '$env:STUB_CF="die"'; $null = Con type $p '.\partydrop.ps1 -Offline -Tunnel -NoClipboard -Port 5007'; $u = Up 5007
+  R "C7 up=$u $(Procs $d)"; ((Con screen $p) -split "`n") | ? { $_ -match 'Warning|URL:|attempt' } | Select-Object -First 5 | % { Write-Host "    | $($_.Trim())" }; Kill-Tree $p
 }
 Case 'C5 ctrl+c at the questions' {
   $d = "$T\c5"; New-Root $d; $p = Open-Shell $d
@@ -191,6 +198,11 @@ Case 'S1 spellings of the shared folder' {
     $q = Start-Process $Shell -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$real\partydrop.ps1`" -Offline -NoTunnel -NoClipboard -Port $port -Path `"$sp`""
     $u = Up $port 30; R "S2 [$k] up=$u a=$(Code $real $port '/hello.txt') b=$(Code $real $port '/pdd/versions.txt') c=$(Code $real $port '/partydrop.ps1')"; KillAll; $null = $q.WaitForExit(8000)
   }
+  $env:PARTYDROP_API_BASE = "$web/same"; $k = 0
+  foreach ($from in 'Q:\partydrop.ps1', "\\localhost\C`$\Rt\Long Folder Name One\partydrop.ps1", "$T\jn\partydrop.ps1", "$real\PARTYDROP.PS1") {
+    $k++; $port = 5080 + $k; $q = Start-Process $Shell -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$from`" -Offline -NoTunnel -NoClipboard -Port $port" -RedirectStandardOutput "$T\s4.out" -RedirectStandardError "$T\s4.err"
+    $u = Up $port 25; R "S4 [$k] up=$u a=$(Code $real $port '/hello.txt') b=$(Code $real $port '/pdd/versions.txt') c=$(Code $real $port '/partydrop.ps1') $((Get-Content "$T\s4.out", "$T\s4.err" | ? { $_ -match 'Error|Exception' } | Select-Object -First 1))"; KillAll; $null = $q.WaitForExit(8000)
+  }
   subst.exe Q: /d
 }
 Case 'S3 quoting of a trailing backslash' {
@@ -214,5 +226,8 @@ Case 'G1 API answers' {
   & $Shell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\api-run.ps1" -Script "$repo\partydrop.ps1" -Work "$T\api" -FakePort 8799 | % { Write-Host "  $_" }
 }
 Case 'D1 default permissions of a new folder' { R "D1 $((Get-Acl "$T\c1\pdd").Sddl)" }
+$left = 330 - ((Get-Date) - $stuckAt).TotalSeconds; if ($left -gt 0 -and -not $stuck.HasExited) { Start-Sleep -Seconds $left }
+R "D2 stuck download: finished=$($stuck.HasExited) after=$([int]((Get-Date) - $stuckAt).TotalSeconds)s $((Get-Content "$T\stuck.out", "$T\stuck.err" -ErrorAction SilentlyContinue) -join ' ')"
+Stop-Process -Id $stuck.Id -Force -ErrorAction SilentlyContinue
 Stop-Process -Id $srv1.Id, $srv2.Id -Force -ErrorAction SilentlyContinue
 $global:LASTEXITCODE = 0

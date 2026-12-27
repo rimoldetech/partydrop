@@ -1,4 +1,4 @@
-// Drives another console window: con.exe spawn|ctrlc|type|mode|screen|close
+// Drives another console window: winkeys.exe spawn|ctrlc|type|mode|screen|close
 using System; using System.Runtime.InteropServices; using System.Text;
 static class Con {
   [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct SI { public int cb; public string r1, desk, title; public int x,y,xs,ys,xc,yc,fill,flags; public short show, cb2; public IntPtr r2, i, o, e; }
