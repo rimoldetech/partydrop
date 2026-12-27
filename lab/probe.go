@@ -196,14 +196,26 @@ func probe(args []string) {
 		}(i)
 	}
 	wg.Wait()
-	time.Sleep(time.Second)
-	r, err := http.Get(*st + "/stats")
-	if err != nil {
-		log.Fatal(err)
+	var srv map[string]*rec
+	for try := 0; try < 150; try++ {
+		time.Sleep(time.Second)
+		r, err := http.Get(*st + "/stats")
+		if err != nil {
+			log.Fatal(err)
+		}
+		srv = map[string]*rec{}
+		json.NewDecoder(r.Body).Decode(&srv)
+		r.Body.Close()
+		open := 0
+		for _, c := range recs {
+			if s := srv[c.ID]; s != nil && s.Done == 0 {
+				open++
+			}
+		}
+		if open == 0 {
+			break
+		}
 	}
-	srv := map[string]*rec{}
-	json.NewDecoder(r.Body).Decode(&srv)
-	r.Body.Close()
 	fmt.Printf("== %s: %d x %.1f MiB slow=%d up=%d abort=%v wait=%v\n", *name, *n, *mb, *slow, *up, *abort, *wait)
 	for i, c := range recs {
 		s := srv[c.ID]
@@ -235,7 +247,7 @@ func probe(args []string) {
 			end = c.Done
 		}
 	}
-	step := (end - t0) / 24
+	step := (end - t0) / 6
 	if step < 100 {
 		step = 100
 	}

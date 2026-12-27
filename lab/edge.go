@@ -121,6 +121,7 @@ func edge(args []string) {
 	max := fs.Int("hold", 0, "MiB kept per request, 0 is no limit")
 	all := fs.Bool("all", false, "forward only complete bodies")
 	win := fs.Int("win", 16, "MiB H2 upload window per stream and per connection")
+	linger := fs.Duration("linger", 0, "keep forwarding this long after the client gave up")
 	fs.Parse(args)
 	p := new(http.Protocols)
 	p.SetUnencryptedHTTP2(true)
@@ -147,6 +148,14 @@ func edge(args []string) {
 		if r.ContentLength > 0 {
 			hb := newHold(r.Body, *max<<20, *all)
 			defer hb.Close()
+			gone := r.Context()
+			ctx, cancel := context.WithCancel(context.WithoutCancel(gone))
+			defer cancel()
+			context.AfterFunc(gone, func() {
+				time.Sleep(*linger)
+				cancel()
+			})
+			r = r.WithContext(ctx)
 			r.Body = hb
 		}
 		rp.ServeHTTP(w, r)

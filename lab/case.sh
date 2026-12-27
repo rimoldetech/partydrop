@@ -20,7 +20,8 @@ print(json.dumps(dict(url=a[0],dir=a[1],user="admin",pw=a[2],nthread=int(a[3]),m
 P
 )
 env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY timeout $((max+120)) $nsc node drive.mjs "$j" 2>&1 | tee run$id/last.out | grep -a 'RESULT\|Error' | tee -a run$id/results.txt
+cpu=$($ns ps -eo cputimes,args | awk '/sfx.py -c copyparty.con[f]/{s+=$1}END{print s+0}')
 good=0; for i in $(seq $nf); do cmp -s $d/src/f$i.bin $d/share/f$i.bin && good=$((good+1)); done
-echo "CHECK $label files_ok=$good/$nf dc=$(grep -ac 'client d/c' $d/pdd/cpp.log) corrupt=$(grep -ac 'got corrupted' $d/pdd/cpp.log)" | tee -a run$id/results.txt
+echo "CHECK $label files_ok=$good/$nf dc=$(grep -ac 'client d/c' $d/pdd/cpp.log) busy=$(grep -ac 'already being written' $d/pdd/cpp.log) got=$(grep -ac 'already got that' $d/pdd/cpp.log) cpu=${cpu}s" | tee -a run$id/results.txt
 kill $cp; wait $cp 2>/dev/null; pkill -f "$PWD/$d/pdd" 2>/dev/null
 cp $d/pdd/cpp.log run$id/cpp-$label.log; rm -rf $d/src $d/share
