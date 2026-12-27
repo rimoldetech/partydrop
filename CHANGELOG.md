@@ -4,9 +4,31 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.0.3] - 2026-12-27
+
+Update if you've ever given the login to someone you don't fully trust. If you have, compare your copy of the script with a fresh download first.
+
 ### Changed
 
+- partydrop checks that the port is free before it starts anything, and stops with a message when it isn't, since the old error was a long copyparty traceback.
+- Windows: `partydrop.ps1` can't be edited, moved or deleted while it's sharing the folder it sits in, since that's what keeps visitors from replacing it.
+- Windows: links and junctions in the shared folder that lead out of it no longer work when the script sits inside that folder, since copyparty now goes by where a file really is.
+- macOS: `pdd/cloudflared.tgz` is kept, since that's the file GitHub's SHA256 is for.
 - The changelog is `CHANGELOG.md` instead of `changes.md`, in the repo and in the release zip. It uses the Keep a Changelog format, since that sorts changes by kind and links each version to its code.
+
+### Fixed
+
+- macOS: `-d` works with a folder typed in other letter case than its own, like `-d ~/downloads` for `Downloads`. copyparty checks the letter case and gave a 404 for everything in it.
+
+### Security
+
+- Linux and macOS: someone with the login could upload a Python file that ran on your computer the next time you started partydrop, since Python looks for its modules in the current folder first. partydrop now works from `pdd/`.
+- Windows: someone with the login could replace `partydrop.ps1` through the short name Windows gives it, and their version ran at the next start. The script is now held open while copyparty runs, so nothing can replace it.
+- `pdd/` is hidden however the shared folder is spelled, since `-d` in other letter case (macOS), or `-Path` through a junction, a `subst` drive or a network path (Windows), left it open to anyone with the login.
+- Linux and macOS: only your own account can open `pdd/`, since another account on the same computer could read copyparty's `ses.db` in it and use the share without the password.
+- The tunnel can't end up at another program that already has the port, since that put the other program on the internet, usually for a few seconds but sometimes for the whole session.
+- copyparty and cloudflared are checked against GitHub's SHA256 on every start, not only when downloaded, since a changed file kept running until the next release. A changed one is deleted and downloaded again.
+- Files GitHub lists no SHA256 for are refused, partydrop's own updates included, since there's nothing to check them against. Before, they were used with a warning.
 
 ## [2.0.2] - 2026-12-15
 
@@ -123,7 +145,8 @@ Initial release, a rewrite of Launch-Cpp.ps1.
 - Temp folders pointed into `cpp/tmp`, so copyparty's unpacked runtime never lands in the system temp folder. PyInstaller used to unpack into `%TEMP%`.
 - Environment variables restored when the PowerShell launcher exits.
 
-[Unreleased]: https://github.com/rimoldetech/partydrop/compare/v2.0.2...HEAD
+[Unreleased]: https://github.com/rimoldetech/partydrop/compare/v2.0.3...HEAD
+[2.0.3]: https://github.com/rimoldetech/partydrop/compare/v2.0.2...v2.0.3
 [2.0.2]: https://github.com/rimoldetech/partydrop/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/rimoldetech/partydrop/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/rimoldetech/partydrop/compare/v1.2.0...v2.0.0

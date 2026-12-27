@@ -12,7 +12,7 @@ partydrop is a launch-it-when-you-need-it tool. Every launch makes a new login, 
 
 ## What it does
 
-- Downloads copyparty and cloudflared into a `pdd/` folder next to the script, checks for new releases on every launch, and verifies each download against the SHA256 GitHub publishes for it.
+- Downloads copyparty and cloudflared into a `pdd/` folder next to the script, checks for new releases on every launch, and verifies each download against the SHA256 GitHub publishes for it. copyparty and cloudflared are checked again on every start, so a changed file gets replaced, not run.
 - Generates a fresh login every launch: a username of `admin_` plus six random lowercase letters or digits, and a 20-character password. copyparty's `usernames` option is on, so a login has to match both.
 - Shares the script's folder (and everything under it) with that login, or another folder you point it at with `-d` / `-Path`. The `pdd/` folder and the launcher scripts themselves are hidden from the web UI.
 - Optionally starts a Cloudflare quick tunnel, so people outside your network get a `https://something.trycloudflare.com` link. No Cloudflare account needed, but Cloudflare's terms apply (see [Cloudflare Tunnel](#cloudflare-tunnel)).
@@ -130,7 +130,7 @@ Why bother? Because `pdd/` holds the config with the login in it. When `pdd/` si
 
 - `DIR` can be relative; partydrop turns it into a full path and shows it in the box as "Sharing:".
 - copyparty writes nothing into `DIR` itself except what people upload. Its databases, thumbnails and state stay in `pdd/` as always.
-- If `DIR` contains the script's folder (its parent, say), `pdd/` and the scripts are inside the share again, and partydrop hides them at their place in it, the same as by default.
+- If `DIR` contains the script's folder (its parent, say), `pdd/` and the scripts are inside the share again, and partydrop hides them at their place in it, the same as by default. That also works when `DIR` is another name for the same folder, like different letter case on macOS, or a junction or a network path on Windows.
 - partydrop refuses `pdd/` itself and anything inside it, anything that isn't a folder, and paths copyparty can't read back from its config: two spaces followed by `#` (copyparty reads that as a comment), `${` (a placeholder to copyparty), or a space at the very end.
 - It isn't remembered. Pass it every time, or the next launch shares the script's folder again.
 
@@ -223,7 +223,7 @@ You can add global options, accounts and volumes, and a global option partydrop 
 
 Deleting `custom.conf` gets you a fresh one with the header on the next launch.
 
-If you add accounts, give them their own volumes rather than access to `/`. On Windows and macOS, copyparty warns at startup about "nested volumes on a casefolding filesystem": with case-insensitive file names, it can't fully guarantee that someone with access to `/` can't reach a hidden subfolder by changing letter case. Only the partydrop login can see `/` by default, and it can see everything anyway, so there's no risk out of the box. An extra account with access to `/`, though, could possibly reach `pdd/copyparty.conf`, which holds the partydrop login. Sharing a folder outside the script's folder with `-d` / `-Path` takes `pdd/` out of the share, and the warning with it.
+If you add accounts, give them their own volumes rather than access to `/`. On Windows and macOS, copyparty warns at startup about "nested volumes on a casefolding filesystem": with case-insensitive file names, it can't fully guarantee that someone with access to `/` can't reach a hidden subfolder by changing letter case. partydrop does what it can about that. On Windows it has copyparty go by where a file really is (`xvol`), and on both it keeps the scripts and `pdd/` hidden from everyone, the partydrop login included. But copyparty itself calls the setup less than bulletproof, and `pdd/copyparty.conf` holds the partydrop login. Sharing a folder outside the script's folder with `-d` / `-Path` takes `pdd/` out of the share, and the warning with it.
 
 ## What's in pdd/
 
@@ -231,6 +231,7 @@ If you add accounts, give them their own volumes rather than access to `/`. On W
 | --- | --- |
 | `copyparty.exe` / `copyparty-sfx.py` | copyparty |
 | `cloudflared.exe` / `cloudflared` | cloudflared, only if you used the tunnel |
+| `cloudflared.tgz` | cloudflared as downloaded, kept so it can be checked on every start (macOS) |
 | `versions.txt` | Release tags of what's downloaded, so unchanged ones aren't downloaded again |
 | `copyparty.conf` | The config, rewritten every launch with the new login |
 | `custom.conf` | Your own copyparty settings, created once and never touched again |
@@ -244,6 +245,13 @@ If you add accounts, give them their own volumes rather than access to `/`. On W
 | `crt/`, `db/`, `hist/`, `ses.db`, `shares.db` | copyparty databases, thumbnails and sessions |
 
 Deleting `pdd/` resets everything. The next launch downloads it all again.
+
+On Linux and macOS, only your own account can open `pdd/`, since the login is in there. That doesn't work on a USB stick formatted as FAT or exFAT, since those have no permissions.
+
+On Windows, when the script sits inside the shared folder:
+
+- partydrop keeps `partydrop.ps1` open while it runs, so nobody can replace it. You can't save changes to it until you stop partydrop either.
+- Links and junctions in the shared folder only work if they lead somewhere else inside it.
 
 The username and password stay in `pdd/copyparty.conf` after you stop partydrop. They're replaced on the next launch, unless you pass `-r` / `-ReuseLogin` to keep them.
 
@@ -283,6 +291,12 @@ IF YOU LEAVE `cpp/` WHERE IT IS, IT'S SHARED LIKE ANY OTHER FOLDER, old config a
 The tunnel fails twice: the last lines of `pdd/cf.log` are printed. Quick tunnels are a free Cloudflare service and sometimes just say no; wait a minute and try again, or answer `y` to run without the tunnel.
 
 "curl failed (could not write the download into .../pdd/tmp ...)": curl couldn't save files inside partydrop's folder. Check free space and permissions first. If both look fine, a security policy is the likely cause: some AppArmor and SELinux setups stop programs like curl from writing into folders such as `~/bin`. Moving partydrop into an ordinary folder is the easy fix. partydrop tries wget first anyway and only falls back to curl, so this only shows up when wget is missing or failed too.
+
+"Port 3923 is already in use on this computer": another program has the port, often a second partydrop. Stop that one, or pick another port with `-p` / `-Port`. partydrop checks this before it starts a tunnel, since the tunnel would otherwise put that other program on the internet.
+
+"... is not the file GitHub lists": something changed copyparty or cloudflared in `pdd/` since it was downloaded, or the file got damaged. partydrop deletes it and downloads it again. If you didn't change it yourself and it keeps happening, find out what does.
+
+"GitHub lists no SHA256 for ...": partydrop only uses files it can check. It keeps the copy you have, or stops if there isn't one.
 
 `-l` on a machine with IPv6 turned off: partydrop only binds `::1` when it can, so this works with `127.0.0.1` alone.
 

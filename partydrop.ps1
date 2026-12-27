@@ -64,7 +64,7 @@ $ErrorActionPreference = 'Stop'
 # The progress bar makes Invoke-WebRequest many times slower in 5.1.
 $ProgressPreference = 'SilentlyContinue'
 
-$PdVersion = '2.0.2'
+$PdVersion = '2.0.3'
 $ApiBase = 'https://api.github.com'
 if ($env:PARTYDROP_API_BASE) { $ApiBase = $env:PARTYDROP_API_BASE }
 
@@ -163,6 +163,8 @@ $script:Share = $script:Root
 $script:ShareIsRoot = $true
 $script:MaskOn = $true
 $script:MaskPrefix = ''
+# The launchers, held open while copyparty runs. See Lock-Launcher.
+$script:HeldFiles = New-Object System.Collections.Generic.List[IDisposable]
 
 # Every path copyparty.exe (and the PyInstaller loader inside it) would write
 # to outside pdd\. Saved first and restored on exit, so the console keeps its
@@ -271,7 +273,14 @@ function Get-UpdateInfo([string]$Key, [string]$Repo, [string]$Pattern, [string]$
         }
         throw "No asset matching $Pattern in $Repo $($rel.Tag)."
     }
-    if ($exists -and $current -eq $rel.Tag) { return $null }
+    if ($exists -and $current -eq $rel.Tag) {
+        # Checked on every start, not only after downloading: this file gets
+        # run, and something may have changed it since.
+        if (-not $rel.Digest -or (Get-Sha256Hex -Path $Dest) -eq $rel.Digest) { return $null }
+        Write-Warn "$Dest is not the file GitHub lists for $Key $($rel.Tag). Deleting it and downloading it again."
+        # Gone before the download, so a failed one can't fall back on it.
+        Remove-Item -LiteralPath $Dest -Force
+    }
     return $rel
 }
 
@@ -287,8 +296,9 @@ function Invoke-VerifiedDownload([string]$Url, [string]$Digest, [string]$OutFile
     }
     $leaf = $Url.Substring($Url.LastIndexOf('/') + 1)
     if (-not $Digest) {
-        Write-Warn "GitHub lists no SHA256 for $leaf. Accepting it unverified."
-        return $true
+        Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+        Write-Warn "GitHub lists no SHA256 for $leaf, so there is nothing to check it against. Not using it."
+        return $false
     }
     $got = Get-Sha256Hex -Path $OutFile
     if ($got -ne $Digest) {
@@ -357,6 +367,18 @@ function Wait-TunnelRegistered {
     Write-Warn "The tunnel URL is ready, but cloudflared hasn't connected to Cloudflare yet. The link may take a minute to start working."
 }
 
+# Stops when something already listens on the port. Otherwise the tunnel would
+# put that program on the internet: until copyparty gives up on the port, or
+# for as long as partydrop runs when the two only overlap on IPv4 or IPv6.
+function Assert-PortFree {
+    $listeners = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
+    foreach ($endpoint in $listeners) {
+        if ($endpoint.Port -eq $script:PortNumber) {
+            throw "Port $($script:PortNumber) is already in use on this computer, maybe by another partydrop. Stop that program, or pick another port with -Port."
+        }
+    }
+}
+
 # Returns the tunnel URL, or '' after two failed attempts.
 function Open-Tunnel {
     [IO.File]::WriteAllText($script:CfConfig, "no-autoupdate: true`n", $script:Utf8NoBom)
@@ -364,7 +386,7 @@ function Open-Tunnel {
         Remove-Item -LiteralPath $script:CfLog, $script:CfOut -Force -ErrorAction SilentlyContinue
         Write-Info "Starting Cloudflare tunnel (attempt $attempt of 2)..."
         # Start-Process joins the list with spaces, so quote the path ourselves.
-        $cfArgs = @('tunnel', '--config', "`"$($script:CfConfig)`"", '--no-autoupdate', '--url', "http://localhost:$($script:PortNumber)")
+        $cfArgs = @('tunnel', '--config', "`"$($script:CfConfig)`"", '--no-autoupdate', '--url', "http://127.0.0.1:$($script:PortNumber)")
         $script:CfProcess = Start-Process -FilePath $script:CfBin -ArgumentList $cfArgs -NoNewWindow -PassThru `
             -RedirectStandardError $script:CfLog -RedirectStandardOutput $script:CfOut
         for ($waited = 0; $waited -lt 20; $waited++) {
@@ -463,37 +485,93 @@ function Get-NormalPath([string]$Dir) {
     return $full
 }
 
-# True when $Child is $Parent or inside it. Windows paths ignore case.
-function Test-PathInside([string]$Child, [string]$Parent) {
-    if ([string]::Equals($Child, $Parent, [StringComparison]::OrdinalIgnoreCase)) { return $true }
-    $prefix = $Parent
-    if (-not $prefix.EndsWith('\')) { $prefix += '\' }
-    return $Child.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
+# Where a folder really is, with junctions, links and subst drives followed.
+# $Dir as it came when Windows won't say.
+function Get-RealPath([string]$Dir) {
+    try {
+        if (-not ('PartydropRealPath' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+public static class PartydropRealPath {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint mode, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint size, uint flags);
+    public static string Get(string dir) {
+        // Share everything, open an existing folder, FILE_FLAG_BACKUP_SEMANTICS.
+        using (SafeFileHandle handle = CreateFileW(dir, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+            if (handle.IsInvalid) return "";
+            StringBuilder path = new StringBuilder(32768);
+            uint length = GetFinalPathNameByHandleW(handle, path, (uint)path.Capacity, 0);
+            return length == 0 || length >= path.Capacity ? "" : path.ToString();
+        }
+    }
+}
+'@
+        }
+        $real = [PartydropRealPath]::Get($Dir)
+        if ($real.StartsWith('\\?\UNC\')) { $real = '\\' + $real.Substring(8) }
+        elseif ($real.StartsWith('\\?\')) { $real = $real.Substring(4) }
+        if ($real) { return (Get-NormalPath -Dir $real) }
+    }
+    catch {
+        Write-Verbose "Could not resolve ${Dir}: $($_.Exception.Message)"
+    }
+    return $Dir
 }
 
 # Sets the shared folder from -Path. MaskOn is true when pdd\ is inside it, so
 # pdd\ and the launchers need hiding; MaskPrefix is where they sit, relative to
 # it ('' when the shared folder is the script folder).
+#
+# One folder can have many names (a junction, a subst drive, a network path),
+# so this goes by more than the names: it puts a file with a random name in
+# pdd\ and looks for it from the shared folder.
 function Resolve-ShareFolder {
     if (-not $script:ShareGiven) { return }
     if (-not $script:ShareArg) { throw '-Path needs a folder.' }
     $item = Get-Item -LiteralPath $script:ShareArg -Force -ErrorAction SilentlyContinue
     if ($null -eq $item -or $item -isnot [IO.DirectoryInfo]) { throw "-Path: not a folder: $($script:ShareArg)" }
     $full = Get-NormalPath -Dir $item.FullName
-    $root = Get-NormalPath -Dir $script:Root
-    if (Test-PathInside -Child $full -Parent (Join-Path $root 'pdd')) {
-        throw "-Path: cannot share pdd\ or a folder inside it, since that's where the login is kept: $full"
-    }
+    $realShare = Get-RealPath -Dir $full
+    $realRoot = Get-RealPath -Dir (Get-NormalPath -Dir $script:Root)
     $script:Share = $full
-    if ([string]::Equals($full, $root, [StringComparison]::OrdinalIgnoreCase)) { return }
     $script:ShareIsRoot = $false
-    if (Test-PathInside -Child $root -Parent $full) {
-        $start = $full.Length
-        if (-not $full.EndsWith('\')) { $start++ }
-        $script:MaskPrefix = $root.Substring($start).Replace('\', '/') + '/'
+    $script:MaskOn = $false
+    $marker = 'tmp\pd-' + (Get-RandomString -Length 20 -Chars 'abcdefghijklmnopqrstuvwxyz0123456789')
+    $markerFile = Join-Path $script:Pdd $marker
+    [IO.File]::WriteAllText($markerFile, '')
+    try {
+        # Is the shared folder pdd\ or in it? Look from there upwards.
+        $realPdd = Join-Path $realRoot 'pdd'
+        for ($dir = $realShare; $dir; $dir = [IO.Path]::GetDirectoryName($dir)) {
+            if ($dir -eq $realPdd -or [IO.File]::Exists((Join-Path $dir $marker))) {
+                throw "-Path: cannot share pdd\ or a folder inside it, since that's where the login is kept: $full"
+            }
+        }
+        # Is pdd\ in the shared folder? Try the script's folder, then the way
+        # down to it from each folder above.
+        $below = ''
+        for ($dir = $realRoot; $dir; $dir = [IO.Path]::GetDirectoryName($dir)) {
+            if ($dir -eq $realShare -or [IO.File]::Exists((Join-Path $full "$($below)pdd\$marker"))) {
+                $script:MaskOn = $true
+                $script:MaskPrefix = $below.Replace('\', '/')
+                break
+            }
+            $below = [IO.Path]::GetFileName($dir) + '\' + $below
+        }
     }
-    else {
-        $script:MaskOn = $false
+    finally {
+        Remove-Item -LiteralPath $markerFile -Force -ErrorAction SilentlyContinue
+    }
+    if ($script:MaskOn -and -not $script:MaskPrefix) {
+        # The script folder itself, whatever name it was given by.
+        $script:Share = Get-NormalPath -Dir $script:Root
+        $script:ShareIsRoot = $true
+        return
     }
     if (-not (Test-ConfigSafe -Text $full)) {
         throw "-Path: copyparty cannot read this path from its config (it has two spaces before a #, a `${, or ends in a space): $full"
@@ -827,6 +905,31 @@ $script:CustomTemplate = @'
 '@
 # <<< custom.conf.in
 
+# The launchers that exist next to pdd\.
+function Get-LauncherName {
+    $seen = @{}
+    foreach ($name in @($script:SelfName, 'partydrop.sh', 'partydrop.ps1')) {
+        if ($seen.ContainsKey($name)) { continue }
+        $seen[$name] = $true
+        if (Test-Path -LiteralPath (Join-Path $script:Root $name) -PathType Leaf) { $name }
+    }
+}
+
+# Holds the launchers open while copyparty runs, so nothing can replace, rename
+# or delete them. Hiding them isn't enough on its own: Windows also gives most
+# long names a short one (PARTYD~1.PS1), which copyparty takes for another file.
+function Lock-Launcher {
+    if (-not $script:MaskOn) { return }
+    foreach ($name in Get-LauncherName) {
+        try {
+            $script:HeldFiles.Add([IO.File]::Open((Join-Path $script:Root $name), 'Open', 'Read', 'Read'))
+        }
+        catch {
+            throw "Could not lock $name against changes while the folder is shared. Close whatever has it open and try again. ($($_.Exception.Message))"
+        }
+    }
+}
+
 function Write-CopypartyConfig {
     $customFile = Join-Path $script:Pdd 'custom.conf'
     if (-not (Test-Path -LiteralPath $customFile)) {
@@ -846,14 +949,12 @@ function Write-CopypartyConfig {
     $masks = New-Object System.Text.StringBuilder
     if ($script:MaskOn) {
         $prefix = $script:MaskPrefix
+        # Windows has more than one spelling for a path. With xvol, copyparty
+        # goes by where a file really is, so none of them gets past the masks.
+        [void]$masks.Append("[global]`n  xvol`n`n")
         [void]$masks.Append("[/$($prefix)pdd]`n  .`n`n")
-        $seen = @{}
-        foreach ($name in @($script:SelfName, 'partydrop.sh', 'partydrop.ps1')) {
-            if ($seen.ContainsKey($name)) { continue }
-            $seen[$name] = $true
-            if (Test-Path -LiteralPath (Join-Path $script:Root $name) -PathType Leaf) {
-                [void]$masks.Append("[/$prefix$name]`n  ../$name`n`n")
-            }
+        foreach ($name in Get-LauncherName) {
+            [void]$masks.Append("[/$prefix$name]`n  ../$name`n`n")
         }
     }
     # Relative to pdd\ for the script folder, as in 1.2.0.
@@ -875,10 +976,10 @@ function Write-CopypartyConfig {
 }
 
 function Invoke-Main {
-    Resolve-ShareFolder
     foreach ($dir in @($script:Pdd, $script:StateDir, $script:TmpDir)) {
         if (-not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Force -Path $dir) }
     }
+    Resolve-ShareFolder
 
     if (Invoke-SelfUpdate) {
         # The same parameters, -Path as a full path. -Update is left off: the
@@ -904,6 +1005,7 @@ function Invoke-Main {
     [Environment]::SetEnvironmentVariable('TMP', $script:TmpDir, 'Process')
 
     Install-ReleaseBinary -Key 'copyparty' -Repo '9001/copyparty' -AssetName 'copyparty.exe' -Dest $script:CpBin
+    Assert-PortFree
 
     $useTunnel = $Tunnel.IsPresent
     if (-not $Tunnel -and -not $NoTunnel) {
@@ -920,6 +1022,8 @@ function Invoke-Main {
         # Asked about it above already, unless -Tunnel skipped the question.
         if ($Tunnel) { Write-TunnelTerm }
         Install-ReleaseBinary -Key 'cloudflared' -Repo 'cloudflare/cloudflared' -AssetName 'cloudflared-windows-amd64.exe' -Dest $script:CfBin
+        # Again, since the question or the download may have taken a while.
+        Assert-PortFree
         $script:TunnelUrl = Open-Tunnel
         if (-not $script:TunnelUrl) {
             if (-not ((Test-InteractiveInput) -and (Read-YesNo -Prompt 'Tunnel failed. Run without it? [y/N]'))) {
@@ -944,6 +1048,7 @@ function Invoke-Main {
         if (Test-Ipv6Loopback) { $script:Bind = '127.0.0.1,::1' }
     }
     Write-CopypartyConfig
+    Lock-Launcher
 
     $copied = $false
     if ($script:ClipboardMode) {
@@ -1014,5 +1119,6 @@ finally {
     foreach ($name in $script:SavedEnv.Keys) {
         [Environment]::SetEnvironmentVariable($name, $script:SavedEnv[$name], 'Process')
     }
+    foreach ($file in $script:HeldFiles) { $file.Dispose() }
 }
 exit $script:ExitCode

@@ -1,8 +1,9 @@
 # Starts partydrop for real on each OS (no tunnel), checks that copyparty
 # serves the share under the partydrop name, and checks that copyparty kept
 # its state inside pdd/. Downloads the latest copyparty on every run. Also
-# checks sharing another folder (-d / -Path), what stays hidden, and
-# self-update against a fake GitHub (tools/fake_github_api.py).
+# checks sharing another folder (-d / -Path), what stays hidden, what a visitor
+# or another program can't do, and self-update against a fake GitHub
+# (tools/fake_github_api.py).
 name: Smoke test
 
 on:
@@ -22,6 +23,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     env:
       PARTYDROP_GITHUB_TOKEN: ${{ github.token }}
     steps:
@@ -77,6 +79,20 @@ jobs:
             pkill -INT -f copyparty-sfx.py || true
             wait "$pid" || true
           }
+          # ends_by_itself LOG ARGS...: for a run that should refuse to start.
+          # Sets $rc, to 124 if it had to be stopped after 60 seconds.
+          ends_by_itself() {
+            log=$1; shift
+            rc=0
+            sh ./partydrop.sh "$@" </dev/null >"$log" 2>&1 &
+            pid=$!
+            for i in $(seq 1 60); do
+              kill -0 "$pid" 2>/dev/null || { wait "$pid" || rc=$?; return 0; }
+              sleep 1
+            done
+            stop
+            rc=124
+          }
           field() { sed -n "s/^  $1: *//p" "$2" | head -n 1; }
           # code PATH: HTTP status for PATH, logged in with the login from $log
           code() { curl -s -o /dev/null -w '%{http_code}' -u "$(field User "$log"):$(field Pass "$log")" "http://127.0.0.1:3923$1"; }
@@ -126,6 +142,154 @@ jobs:
           done
           echo "::endgroup::"
 
+      - name: What a visitor, another account or another program can't do
+        run: |
+          . "$RUNNER_TEMP/h.sh"
+
+          echo "::group::Python doesn't pick up files from the shared folder"
+          for m in PIL mutagen venv pip socket; do
+            printf 'open("%s/picked-up", "w").close()\n' "$RUNNER_TEMP" >"$m.py"
+          done
+          rm -rf pdd/venv
+          start mod.log
+          wait_up || { cat mod.log; fail "copyparty never answered"; }
+          c_mod=$(code /PIL.py)
+          mode=$(ls -ld pdd | cut -c1-10)
+          stop; cat mod.log
+          rm -f PIL.py mutagen.py venv.py pip.py socket.py
+          echo "::endgroup::"
+          [ "$c_mod" = 200 ] || fail "/PIL.py gave $c_mod, so it wasn't in the shared folder"
+          [ ! -e "$RUNNER_TEMP/picked-up" ] || fail "Python ran a file from the shared folder"
+          [ "$mode" = drwx------ ] || fail "pdd/ is $mode, so other accounts can look inside"
+
+          echo "::group::The launcher can't be replaced by an upload"
+          before=$(shasum -a 256 partydrop.sh)
+          start upl.log
+          wait_up || { cat upl.log; fail "copyparty never answered"; }
+          login="$(field User upl.log):$(field Pass upl.log)"
+          python3 tools/upload_over.py http://127.0.0.1:3923/ "$login" ordinary.txt one || fail "couldn't upload an ordinary file"
+          python3 tools/upload_over.py http://127.0.0.1:3923/ "$login" ordinary.txt two || fail "couldn't replace an ordinary file"
+          python3 tools/upload_over.py http://127.0.0.1:3923/ "$login" partydrop.sh x || true
+          stop; cat upl.log
+          echo "::endgroup::"
+          [ "$(cat ordinary.txt)" = two ] || fail "the test upload doesn't replace files, so it proves nothing"
+          rm -f ordinary.txt
+          [ "$(shasum -a 256 partydrop.sh)" = "$before" ] || fail "partydrop.sh was replaced"
+
+          echo "::group::A port another program has"
+          for addr in 127.0.0.1 ::1; do
+            # Not http.server: on macOS it looks up the name of ::1 before it
+            # listens, which takes a while.
+            rm -f "$RUNNER_TEMP/listening"
+            python3 -c '
+          import socket, sys
+          s = socket.socket(socket.AF_INET6 if ":" in sys.argv[1] else socket.AF_INET)
+          s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+          s.bind((sys.argv[1], 3923))
+          s.listen()
+          open(sys.argv[2], "w").close()
+          while True:
+              s.accept()[0].close()
+          ' "$addr" "$RUNNER_TEMP/listening" &
+            other=$!
+            for i in $(seq 1 20); do
+              [ ! -e "$RUNNER_TEMP/listening" ] && kill -0 "$other" 2>/dev/null || break
+              sleep 1
+            done
+            if [ -e "$RUNNER_TEMP/listening" ]; then
+              ends_by_itself port.log -t -n
+              cat port.log
+              kill "$other"
+              [ "$rc" = 1 ] || fail "exit code $rc with the port taken on $addr"
+              grep -q 'Port 3923 is already in use' port.log || fail "no message about the port on $addr"
+              if grep -q 'Starting Cloudflare tunnel' port.log; then fail "started a tunnel to another program on $addr"; fi
+            else
+              echo "nothing can listen on $addr here, so not tested"
+            fi
+            wait "$other" || true
+          done
+          echo "::endgroup::"
+
+          echo "::group::A changed copyparty is downloaded again"
+          good=$(shasum -a 256 <pdd/copyparty-sfx.py)
+          printf '\n# changed\n' >>pdd/copyparty-sfx.py
+          start chg.log
+          wait_up || { cat chg.log; fail "copyparty never answered"; }
+          stop; cat chg.log
+          echo "::endgroup::"
+          grep -q 'is not the file GitHub lists' chg.log || fail "no word about the changed file"
+          [ "$(shasum -a 256 <pdd/copyparty-sfx.py)" = "$good" ] || fail "still not the released file"
+
+          upper=$(printf '%s\n' "$PWD" | tr '[:lower:]' '[:upper:]')
+          if [ -d "$upper" ]; then
+            echo "::group::Case-insensitive disk: the script folder in capitals"
+            start cap.log -d "$upper"
+            wait_up || { cat cap.log; fail "copyparty never answered"; }
+            c_ver=$(code /pdd/versions.txt); c_sh=$(code /partydrop.sh); c_readme=$(code /README.md)
+            stop; cat cap.log
+            start cap2.log -d "$(dirname "$upper")"
+            wait_up || { cat cap2.log; fail "copyparty never answered"; }
+            name=$(basename "$PWD")
+            c_ver2=$(code "/$name/pdd/versions.txt"); c_readme2=$(code "/$name/README.md")
+            stop; cat cap2.log
+            ends_by_itself cap3.log -T -d "$upper/PDD"
+            cat cap3.log
+            echo "::endgroup::"
+            [ "$c_ver" != 200 ] || fail "/pdd/versions.txt was served"
+            [ "$c_sh" != 200 ] || fail "/partydrop.sh was served"
+            [ "$c_readme" = 200 ] || fail "/README.md gave $c_readme"
+            [ "$c_ver2" != 200 ] || fail "/$name/pdd/versions.txt was served"
+            [ "$c_readme2" = 200 ] || fail "/$name/README.md gave $c_readme2"
+            [ "$rc" = 1 ] && grep -q 'cannot share pdd/' cap3.log || fail "pdd/ in capitals was accepted"
+          elif [ "$(uname -s)" = Darwin ]; then
+            fail "expected a case-insensitive disk on macOS"
+          fi
+
+      - name: A changed cloudflared (a stand-in, so no real tunnel)
+        run: |
+          . "$RUNNER_TEMP/h.sh"
+          srv="$RUNNER_TEMP/fakecf"
+          mkdir -p "$srv/repos/9001/copyparty/releases" "$srv/repos/rimoldetech/partydrop/releases" "$srv/repos/cloudflare/cloudflared/releases" "$srv/dl"
+          for r in 9001/copyparty rimoldetech/partydrop; do
+            curl -sSf -H "Authorization: Bearer $PARTYDROP_GITHUB_TOKEN" -o "$srv/repos/$r/releases/latest" "https://api.github.com/repos/$r/releases/latest"
+          done
+          cat >"$srv/dl/cloudflared" <<'EOF'
+          #!/bin/sh
+          echo "2026-01-01T00:00:00Z INF |  https://stand-in.trycloudflare.com  |" >&2
+          echo "2026-01-01T00:00:00Z INF Registered tunnel connection" >&2
+          echo "arguments: $*" >&2
+          exec sleep 600
+          EOF
+          case $(uname -s)/$(uname -m) in
+            Linux/x86_64) asset=cloudflared-linux-amd64; cp "$srv/dl/cloudflared" "$srv/dl/$asset" ;;
+            Darwin/arm64) asset=cloudflared-darwin-arm64.tgz; tar -C "$srv/dl" -czf "$srv/dl/$asset" cloudflared ;;
+            Darwin/x86_64) asset=cloudflared-darwin-amd64.tgz; tar -C "$srv/dl" -czf "$srv/dl/$asset" cloudflared ;;
+          esac
+          printf '{"tag_name": "v1", "assets": [{"name": "%s", "browser_download_url": "http://127.0.0.1:8766/dl/%s", "digest": "sha256:%s"}]}\n' \
+            "$asset" "$asset" "$(shasum -a 256 "$srv/dl/$asset" | cut -d' ' -f1)" >"$srv/repos/cloudflare/cloudflared/releases/latest"
+          python3 tools/fake_github_api.py "$srv" 8766 2>fakecf.log &
+          fake=$!
+          export PARTYDROP_API_BASE=http://127.0.0.1:8766
+          sleep 2
+          for round in first unchanged changed; do
+            echo "::group::$round"
+            if [ "$round" = changed ]; then
+              printf '#!/bin/sh\ntouch "%s/changed-ran"\n' "$RUNNER_TEMP" >pdd/cloudflared
+            fi
+            sh ./partydrop.sh -t -n </dev/null >"cf-$round.log" 2>&1 &
+            pid=$!; log="cf-$round.log"
+            wait_up || { cat "$log"; fail "copyparty never answered"; }
+            stop; cat "$log" pdd/cf.log
+            echo "::endgroup::"
+            grep -q 'URL: .*https://stand-in.trycloudflare.com' "$log" || fail "$round: no tunnel URL"
+            grep -q 'arguments: .*--url http://127.0.0.1:3923' pdd/cf.log || fail "$round: the tunnel points somewhere else"
+            [ ! -e "$RUNNER_TEMP/changed-ran" ] || fail "the changed cloudflared ran"
+          done
+          grep -q '^Downloading cloudflared' cf-first.log || fail "first run didn't download it"
+          if grep -q '^Downloading cloudflared' cf-unchanged.log; then fail "downloaded again for no reason"; fi
+          kill "$fake" || true
+          rm -rf pdd/cloudflared pdd/cloudflared.tgz
+
       - name: Self-update against a fake GitHub
         run: |
           . "$RUNNER_TEMP/h.sh"
@@ -166,6 +330,17 @@ jobs:
           grep -q 'SHA256 mismatch' u2.log || fail "no mismatch warning"
           cmp -s partydrop.sh "$RUNNER_TEMP/orig.sh" || fail "script changed after a mismatch"
 
+          echo "::group::No SHA256 listed, with -u: refuses, carries on"
+          release "$good"
+          sed 's/"sha256:[0-9a-f]*"/null/' "$srv/repos/rimoldetech/partydrop/releases/latest" >nodigest.json
+          cp nodigest.json "$srv/repos/rimoldetech/partydrop/releases/latest"
+          start u4.log -u
+          wait_up || { cat u4.log; fail "copyparty never answered"; }
+          stop; cat u4.log
+          echo "::endgroup::"
+          grep -q 'GitHub lists no SHA256' u4.log || fail "no warning about the missing SHA256"
+          cmp -s partydrop.sh "$RUNNER_TEMP/orig.sh" || fail "script changed without a SHA256 to check"
+
           echo "::group::-u with -d and -r: updates, keeps the flags across the restart"
           release "$good"
           start u3.log -u -r -d "$out"
@@ -205,6 +380,7 @@ jobs:
       matrix:
         shell: [powershell, pwsh]
     runs-on: windows-latest
+    timeout-minutes: 30
     env:
       PARTYDROP_GITHUB_TOKEN: ${{ github.token }}
     steps:
@@ -249,7 +425,8 @@ jobs:
           # Starts partydrop in the background with no console, sets $p and $log.
           function Start-Pd([string]$Log, [string[]]$Extra = @()) {
             $null = New-Item -ItemType File -Path empty.txt -Force
-            $list = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '.\partydrop.ps1', '-NoTunnel', '-NoClipboard') + $Extra
+            $list = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '.\partydrop.ps1', '-NoClipboard') + $Extra
+            if ($Extra -notcontains '-Tunnel') { $list += '-NoTunnel' }
             $script:log = $Log
             $script:p = Start-Process $env:PD_SHELL -PassThru -RedirectStandardInput empty.txt `
               -RedirectStandardOutput $Log -RedirectStandardError "$Log.err" -ArgumentList $list
@@ -331,6 +508,111 @@ jobs:
           # refusal left at 1.
           $global:LASTEXITCODE = 0
 
+      - name: What a visitor or another program can't do
+        shell: pwsh
+        env:
+          PD_SHELL: ${{ matrix.shell }}
+        run: |
+          . "$env:RUNNER_TEMP\h.ps1"
+          $repo = (Get-Location).Path
+          # On C:, where Windows gives long names a short one as well.
+          $top = 'C:\pd-test'
+          $dir = "$top\A folder with a long name"
+          $null = New-Item -ItemType Directory -Force -Path $dir
+          Copy-Item partydrop.ps1, partydrop.sh, README.md $dir
+          Copy-Item pdd $dir -Recurse
+          Set-Location $dir
+          $fso = New-Object -ComObject Scripting.FileSystemObject
+          $shortFile = $fso.GetFile("$dir\partydrop.ps1").ShortName
+          $shortDir = $fso.GetFolder($dir).ShortName
+          Write-Host "short names: $shortFile, $shortDir"
+          if ($shortFile -eq 'partydrop.ps1') { Fail 'no short names on this disk, so this proves nothing' }
+          $before = (Get-FileHash partydrop.ps1).Hash
+          function Send-Over([string]$Url, [string]$Name, [string]$Text) {
+            python "$repo\tools\upload_over.py" "http://127.0.0.1:3923$Url" "$(Get-Field 'User'):$(Get-Field 'Pass')" $Name $Text | Out-Host
+            return ($LASTEXITCODE -eq 0)
+          }
+
+          Write-Host "::group::The launcher can't be replaced by an upload"
+          Start-Pd -Log upl.log
+          if (-not (Wait-Up)) { Stop-Pd; Fail 'copyparty never answered' }
+          if (-not (Send-Over '/' 'ordinary.txt' 'one')) { Fail "couldn't upload an ordinary file" }
+          if (-not (Send-Over '/' 'ordinary.txt' 'two')) { Fail "couldn't replace an ordinary file" }
+          foreach ($name in 'partydrop.ps1', $shortFile) { $null = Send-Over '/' $name 'x' }
+          $cVer = Get-Code '/pdd./versions.txt'; $cReadme = Get-Code '/README.md'
+          Stop-Pd
+          Write-Host '::endgroup::'
+          if ((Get-Content ordinary.txt -Raw) -ne 'two') { Fail "the test upload doesn't replace files, so it proves nothing" }
+          if ((Get-FileHash partydrop.ps1).Hash -ne $before) { Fail 'partydrop.ps1 was replaced' }
+          if ($cVer -eq '200') { Fail 'pdd\versions.txt was served' }
+          if ($cReadme -ne '200') { Fail "/README.md gave $cReadme" }
+
+          Write-Host '::group::The same, sharing the folder above'
+          Start-Pd -Log upl2.log -Extra @('-Path', '..')
+          if (-not (Wait-Up)) { Stop-Pd; Fail 'copyparty never answered' }
+          foreach ($url in '/A%20folder%20with%20a%20long%20name/', "/$shortDir/") {
+            foreach ($name in 'partydrop.ps1', $shortFile) { $null = Send-Over $url $name 'x' }
+          }
+          $cVer = Get-Code '/A%20folder%20with%20a%20long%20name/pdd/versions.txt'; $cVer2 = Get-Code "/$shortDir/pdd/versions.txt"
+          $cReadme = Get-Code '/A%20folder%20with%20a%20long%20name/README.md'
+          Stop-Pd
+          Write-Host '::endgroup::'
+          if ((Get-FileHash partydrop.ps1).Hash -ne $before) { Fail 'partydrop.ps1 was replaced' }
+          if ($cVer -eq '200' -or $cVer2 -eq '200') { Fail 'pdd\versions.txt was served' }
+          if ($cReadme -ne '200') { Fail "README.md gave $cReadme" }
+
+          Write-Host '::group::The script folder by its other names'
+          $null = New-Item -ItemType Junction -Path "$top\junction" -Target $dir
+          $null = New-Item -ItemType Junction -Path "$top\above" -Target $top
+          subst.exe X: $dir
+          $unc = '\\localhost\' + $dir.Replace(':', '$')
+          foreach ($case in @(@("$top\junction", ''), @("$top\above", '/A%20folder%20with%20a%20long%20name'), @('X:\', ''), @($unc, ''), @('\\localhost\C$\pd-test', '/A%20folder%20with%20a%20long%20name'))) {
+            if (-not (Test-Path -LiteralPath $case[0])) { Write-Host "$($case[0]) isn't there on this runner, so not tested"; continue }
+            $given = $case[0]
+            # A backslash before the closing quote would escape it.
+            if (-not $given.EndsWith('\')) { $given = "`"$given`"" }
+            Start-Pd -Log alias.log -Extra @('-Path', $given)
+            if (-not (Wait-Up)) { Stop-Pd; Fail "copyparty never answered with $($case[0])" }
+            $cVer = Get-Code "$($case[1])/pdd/versions.txt"; $cPs = Get-Code "$($case[1])/partydrop.ps1"; $cReadme = Get-Code "$($case[1])/README.md"
+            Stop-Pd
+            Write-Host "$($case[0]): versions.txt $cVer, partydrop.ps1 $cPs, README.md $cReadme"
+            if ($cVer -eq '200' -or $cPs -eq '200') { Fail "hidden files were served with $($case[0])" }
+            if ($cReadme -ne '200') { Fail "README.md gave $cReadme with $($case[0])" }
+          }
+          foreach ($given in "$top\junction\pdd", 'X:\pdd\state') {
+            $text = & $env:PD_SHELL -NoProfile -ExecutionPolicy Bypass -File .\partydrop.ps1 -NoTunnel -Path $given 2>&1 | Out-String
+            Write-Host $text
+            if ($LASTEXITCODE -ne 1 -or $text -notmatch 'cannot share pdd') { Fail "$given was accepted" }
+          }
+          subst.exe X: /D
+          Write-Host '::endgroup::'
+
+          Write-Host '::group::A port another program has'
+          foreach ($addr in '127.0.0.1', '::1') {
+            $other = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Parse($addr), 3923)
+            $other.Start()
+            Start-Pd -Log port.log -Extra @('-Tunnel')
+            if (-not $script:p.WaitForExit(120000)) { Stop-Pd; Fail "still running with the port taken on $addr" }
+            $other.Stop()
+            Get-Content port.log
+            if ($script:p.ExitCode -ne 1) { Fail "exit code $($script:p.ExitCode) with the port taken on $addr" }
+            if (-not (Select-String -Path port.log -SimpleMatch 'Port 3923 is already in use' -Quiet)) { Fail "no message about the port on $addr" }
+            if (Select-String -Path port.log -SimpleMatch 'Starting Cloudflare tunnel' -Quiet) { Fail "started a tunnel to another program on $addr" }
+          }
+          Write-Host '::endgroup::'
+
+          Write-Host '::group::A changed copyparty is downloaded again'
+          $good = (Get-FileHash pdd\copyparty.exe).Hash
+          Add-Content -Path pdd\copyparty.exe -Value 'changed'
+          Start-Pd -Log chg.log
+          if (-not (Wait-Up)) { Stop-Pd; Fail 'copyparty never answered' }
+          Stop-Pd
+          Write-Host '::endgroup::'
+          if (-not (Select-String -Path chg.log -SimpleMatch 'is not the file GitHub lists' -Quiet)) { Fail 'no word about the changed file' }
+          if ((Get-FileHash pdd\copyparty.exe).Hash -ne $good) { Fail 'still not the released file' }
+          Set-Location $repo
+          $global:LASTEXITCODE = 0
+
       - name: Self-update against a fake GitHub
         shell: pwsh
         env:
@@ -380,6 +662,17 @@ jobs:
           Write-Host '::endgroup::'
           if (-not (Select-String -Path u2.log -SimpleMatch 'SHA256 mismatch' -Quiet)) { Fail 'no mismatch warning' }
           if (-not (Test-SameFile partydrop.ps1 $orig)) { Fail 'script changed after a mismatch' }
+
+          Write-Host '::group::No SHA256 listed, with -Update: refuses, carries on'
+          Set-FakeRelease -Digest $good
+          $latest = Join-Path $srv 'repos\rimoldetech\partydrop\releases\latest'
+          [IO.File]::WriteAllText($latest, ([IO.File]::ReadAllText($latest) -replace '"sha256:[0-9a-f]*"', 'null'))
+          Start-Pd -Log u4.log -Extra @('-Update')
+          if (-not (Wait-Up)) { Stop-Pd; Fail 'copyparty never answered' }
+          Stop-Pd
+          Write-Host '::endgroup::'
+          if (-not (Select-String -Path u4.log -SimpleMatch 'GitHub lists no SHA256' -Quiet)) { Fail 'no warning about the missing SHA256' }
+          if (-not (Test-SameFile partydrop.ps1 $orig)) { Fail 'script changed without a SHA256 to check' }
 
           Write-Host '::group::-Update with -Path and -ReuseLogin: updates, keeps the parameters across the restart'
           Set-FakeRelease -Digest $good

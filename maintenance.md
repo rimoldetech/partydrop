@@ -12,12 +12,12 @@ A checklist for keeping partydrop working, meant to be run every couple of month
 
 1. Run the workflows from the Actions tab, each with its "Run workflow" button. A green run of all four already covers most of the list below.
     - Lint: shellcheck, checkbashisms, PSScriptAnalyzer and the template check.
-    - Smoke test: the real latest copyparty on Linux, macOS and Windows (PowerShell 5.1 and 7), including sharing another folder (`-d` / `-Path`), what stays hidden, self-update against a fake GitHub, and the advisory stop.
+    - Smoke test: the real latest copyparty on Linux, macOS and Windows (PowerShell 5.1 and 7), including sharing another folder (`-d` / `-Path`), what stays hidden, what a visitor or another program can't do (replace the scripts, get Python to run an uploaded file, end up behind the tunnel), self-update against a fake GitHub, and the advisory stop.
     - Extended test: a real Cloudflare tunnel, `-r`, `-l` and `-o` on the same four. A Cloudflare 429 skips the tunnel part.
     - Distro test: `partydrop.sh` in plain openSUSE Tumbleweed, Fedora, Arch, Debian, Ubuntu (without `python3-venv`) and Alpine (BusyBox only, no Python) containers.
     - If one is red, the log says which step. Start there.
 
-2. Check copyparty's config options still exist. Every option in `copyparty.conf.in` has to still be accepted: `p`, `i`, `crt-dir`, `dbpath`, `hist`, `ses-db`, `shr-db`, `name`, `shr`, `gsel`, `ui-filesz`, `snap-drop`, `usernames`, `site`, `u2sz`, `rproxy`, `xff-hdr`.
+2. Check copyparty's config options still exist. Every option in `copyparty.conf.in` has to still be accepted: `p`, `i`, `crt-dir`, `dbpath`, `hist`, `ses-db`, `shr-db`, `name`, `shr`, `gsel`, `ui-filesz`, `snap-drop`, `usernames`, `site`, `u2sz`, `rproxy`, `xff-hdr`. `partydrop.ps1` also adds `xvol`, next to the lines that hide `pdd\`.
     - Run `python3 pdd/copyparty-sfx.py --help | grep -e '--snap-drop'` (and so on) against a fresh download, or skim the release notes since the last check for "renamed" and "removed".
     - If one changed, edit `copyparty.conf.in`, copy the change into the embedded templates in both launchers, and run `sh tools/check-template.sh`.
     - Also check the `% file` include syntax still works, since that's how `copyparty.conf` pulls in `custom.conf`: `grep -n 'startswith("% ")' copyparty/authsrv.py` in the copyparty repo.
