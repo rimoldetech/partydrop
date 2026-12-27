@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        link: [slow, fast]
+        link: [outage, flags]
     defaults:
       run:
         working-directory: lab
@@ -33,31 +33,26 @@ jobs:
         env:
           LINK: ${{ matrix.link }}
         run: |
-          url=$(./tunnel.sh) || { rc=$?; [ $rc = 9 ] && { echo "::warning::rate limited"; exit 0; }; exit $rc; }
+          F=; [ $LINK = flags ] && F="--quic-stream-level-flow-control-limit 1048576 --quic-connection-level-flow-control-limit 2097152 --no-chunked-encoding --compression-quality 0 --ha-connections 4"
+          url=$(./tunnel.sh $F) || { rc=$?; [ $rc = 9 ] && { echo "::warning::rate limited"; exit 0; }; exit $rc; }
           mkdir -p run1; export URL=$url NS="sudo ip netns exec srv sudo -u $USER" NSC=
           c() { ./case.sh 1 "$@" >/dev/null; }
-          H=$(cat hook2.line)
-          if [ $LINK = slow ]; then
+          H=$(cat hook4.line)
+          if [ $LINK = flags ]; then
             sudo ip netns exec srv ./lab sink -l :21000 >sink.log 2>&1 &
             sleep 1; ./rate.sh 10 >/dev/null
-            timeout 300 ./lab probe -u "$url" -stats http://10.99.0.2:21000 -name abort9 -n 1 -mb 64 -abort 9s || true
-            date -u +%T; grep 'ERR' cf.log || echo 'no ERR in cf.log'
-            sudo pkill -f 'lab sin[k]'; sleep 1
-            ./rate.sh 2 >/dev/null
-            c r2-s1-n2 4 3 2 200 'u2sz: 1'
-            c r2-s1-n6 6 2 6 200 'u2sz: 1'
-            c r2-hook-n6 6 2 6 200 "u2sz: 1~$H"
+            timeout 300 ./lab probe -u "$url" -stats http://10.99.0.2:21000 -name flags-6x8 -n 6 -mb 8 || true
+            echo "connections: $(grep -c 'Registered tunnel connection' cf.log)"
+            grep -o 'quic-[a-z-]*:[0-9]*\|ha-connections:[0-9]*' cf.log | sort -u
           else
-            ./rate.sh 50 >/dev/null
-            c r50-default-n2 3 16 2 150 '# default'
-            c r50-s1-n2 3 16 2 150 'u2sz: 1'
-            c r50-hook-n2 3 16 2 150 "u2sz: 1~$H"
-            ./rate.sh 0 >/dev/null
-            c open-default-n2 3 16 2 150 '# default'
-            c open-s1-n2 3 16 2 150 'u2sz: 1'
-            c open-hook-n2 3 16 2 150 "u2sz: 1~$H"
-            c open-s1-n6 3 16 6 150 'u2sz: 1'
+            ./rate.sh 2 >/dev/null
+            c r2-hook4-n6 6 2 6 200 "u2sz: 1~$H"
+            ./rate.sh 10 >/dev/null
+            # cut cloudflared off for 12 s, 10 s into the upload (login and page load take about 5 s before that)
+            cut() { (sleep 15; sudo iptables -I FORWARD 1 -i vh -j DROP; sudo iptables -I FORWARD 1 -o vh -j DROP; sleep 12; sudo iptables -D FORWARD -i vh -j DROP; sudo iptables -D FORWARD -o vh -j DROP) & }
+            cut; c cut12-s1-n6 6 8 6 240 'u2sz: 1'; wait %% 2>/dev/null
+            cut; c cut12-hook4-n6 6 8 6 240 "u2sz: 1~$H"
+            grep -c 'Registered tunnel connection' cf.log
+            sed "s|$url|URL|g" run1/results.txt
           fi
-          sed "s|$url|URL|g" run1/results.txt
-          grep -c 'ended abruptly' cf.log || true
           grep -o 'location=[a-z0-9]* protocol=[a-z0-9]*' cf.log | head -1

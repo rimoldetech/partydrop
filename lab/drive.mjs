@@ -30,6 +30,9 @@ await ctx.addInitScript(({ ls }) => {
 	};
 }, { ls });
 if (o.hook) await ctx.addInitScript({ path: o.hook });
+const rw = JSON.parse(process.env.REWRITE || '[]');
+let rwn = 0;
+if (rw.length) await ctx.route(/\/up2k\.js/, async rt => { const r = await rt.fetch(); let t = await r.text(); for (const [a, b] of rw) { rwn += t.split(a).length - 1; t = t.split(a).join(b); } const h = { ...r.headers() }; delete h['content-encoding']; delete h['content-length']; await rt.fulfill({ response: r, headers: h, body: t }); });
 const page = await ctx.newPage();
 const errs = [];
 page.on('pageerror', e => errs.push('' + e));
@@ -64,7 +67,7 @@ const ok = rec.filter(r => r.how == 'load' && r.st == 200), fail = rec.filter(r 
 const q = (a, p) => { a = a.slice().sort((x, y) => x - y); return a.length ? a[Math.min(a.length - 1, Math.floor(p * a.length))] : null; };
 const lag = ok.filter(r => r.sent).map(r => r.end - r.sent);
 const res = {
-	label: o.label, ...conf, files: files.length, totalMiB: Math.round(total / 1048576), complete: st.done == files.length, filesDone: st.done, secs: +secs.toFixed(1),
+	label: o.label, rwn, ...conf, files: files.length, totalMiB: Math.round(total / 1048576), complete: st.done == files.length, filesDone: st.done, secs: +secs.toFixed(1),
 	mbit: +(st.fin * 8 / 1e6 / secs).toFixed(2), doneMiB: Math.round(st.fin / 1048576), deaf: st.deaf,
 	reqs: rec.length, ok: ok.length, failed: fail.length, how: fail.reduce((a, r) => { const k = r.how + (r.st ? r.st : ''); a[k] = (a[k] || 0) + 1; return a; }, {}),
 	wastedMiB: Math.round(fail.reduce((a, r) => a + (r.ln || 0), 0) / 1048576), reqMiB: { med: +(q(rec.map(r => r.sz), .5) / 1048576).toFixed(2), max: +(q(rec.map(r => r.sz), 1) / 1048576).toFixed(2) },
