@@ -10,7 +10,7 @@
 
 set -eu
 
-PD_VERSION=2.0.2
+PD_VERSION=2.0.3
 PY_SERIES=3.15
 api_base=${PARTYDROP_API_BASE:-https://api.github.com}
 self_repo=rimoldetech/partydrop
@@ -158,6 +158,10 @@ cf_bin=$pdd/cloudflared
 cf_log=$pdd/cf.log
 
 mkdir -p -- "$pdd/state" "$pdd/tmp" "$pdd/pip-cache" || die "Cannot create $pdd"
+# Only for this user: the login is in here, and so is copyparty's ses.db,
+# which is as good as the password.
+chmod 700 "$pdd" 2>/dev/null ||
+    warn "Could not make pdd/ private, so other accounts on this computer may be able to read the login in it. Either this disk has no permissions (FAT, exFAT), or pdd/ belongs to someone else."
 
 # conf_safe text -> 0 when copyparty can read it back from its config as is.
 # copyparty cuts a line at "  #" (a comment), strips trailing spaces, and
@@ -171,6 +175,23 @@ conf_safe() {
     return 0
 }
 
+# is_inside dir parent -> 0 when dir is parent or somewhere below it, with
+# below_parent set to the way down ("a/b/", or "" when they're the same).
+# Compares the folders themselves (-ef) and not their names, since one folder
+# can be spelled several ways: another letter case on macOS, or a bind mount.
+is_inside() {
+    up=$1
+    below_parent=""
+    while :; do
+        # shellcheck disable=SC3013 # in POSIX since 2024, and in every sh here
+        if [ "$up" -ef "$2" ]; then return 0; fi
+        [ "$up" != / ] || return 1
+        below_parent=${up##*/}/$below_parent
+        up=${up%/*}
+        up=${up:-/}
+    done
+}
+
 # The shared folder. mask_on is 1 when pdd/ is inside it, so pdd/ and the
 # launchers need hiding; mask_prefix is where they sit, relative to it ("" when
 # the shared folder is the script folder).
@@ -179,23 +200,16 @@ if [ "$seen_d" -eq 1 ]; then
     [ -d "$share_arg" ] || die "-d: not a folder: $share_arg"
     share=$(CDPATH='' cd -- "$share_arg" && pwd -P) || die "-d: cannot open $share_arg"
 fi
-case $share/ in
-    "$pdd"/*) die "-d: cannot share pdd/ or a folder inside it, since that's where the login is kept: $share" ;;
-esac
+if is_inside "$share" "$pdd"; then
+    die "-d: cannot share pdd/ or a folder inside it, since that's where the login is kept: $share"
+fi
 mask_on=0
 mask_prefix=""
-if [ "$share" = "$root" ]; then
+if is_inside "$root" "$share"; then
     mask_on=1
-elif [ "$share" = / ]; then
-    mask_on=1
-    mask_prefix=${root#/}/
-else
-    case $root/ in
-        "$share"/*)
-            mask_on=1
-            mask_prefix=${root#"$share"/}/
-            ;;
-    esac
+    mask_prefix=$below_parent
+    # Same folder, spelled another way: go by the script's own spelling.
+    if [ -z "$mask_prefix" ]; then share=$root; fi
 fi
 if [ "$share" != "$root" ] && ! conf_safe "$share"; then
     die "-d: copyparty cannot read this path from its config (it has two spaces before a #, a \${, or ends in a space): $share"
@@ -203,6 +217,11 @@ fi
 if ! conf_safe "$mask_prefix"; then
     die "-d: copyparty cannot read the path to the script folder from its config (it has two spaces before a #, a \${, or ends in a space): $mask_prefix"
 fi
+
+# From here on, work in pdd/. Python looks for modules in the current folder
+# first, and partydrop is usually started from the shared one, where a visitor
+# could have left a file with the right name. Every path above is a full one.
+cd -- "$pdd" || die "Cannot enter $pdd"
 
 # Every path copyparty, Python and pip would write to outside pdd/.
 # PRTY_XD: copyparty-sfx.py unpacks to ~/.cache unless told otherwise.
@@ -430,13 +449,10 @@ gh_release() {
                 fi
                 ;;
             D)
-                if [ "$in_asset" -eq 1 ]; then rel_digest=$val; fi
+                if [ "$in_asset" -eq 1 ]; then rel_digest=$(printf '%s\n' "$val" | LC_ALL=C tr 'A-F' 'a-f'); fi
                 ;;
             U)
-                if [ "$in_asset" -eq 1 ]; then
-                    rel_url=$val
-                    in_asset=0
-                fi
+                if [ "$in_asset" -eq 1 ]; then rel_url=$val; fi
                 ;;
         esac
     done <"$json.parsed"
@@ -445,8 +461,9 @@ gh_release() {
     [ -n "$rel_tag" ]
 }
 
-# check_release key repo glob dest
+# check_release key repo glob dest [downloaded-file]
 # 0: dest should be downloaded (rel_* is set). 1: use dest as it is.
+# downloaded-file is what GitHub's SHA256 is for, when that isn't dest itself.
 check_release() {
     current=$(version_get "$1")
     if [ "$offline" -eq 1 ]; then
@@ -469,7 +486,15 @@ check_release() {
         die "No asset matching $3 in $2 $rel_tag."
     fi
     if [ -e "$4" ] && [ "$current" = "$rel_tag" ]; then
-        return 1
+        # Checked on every start, not only after downloading: this file gets
+        # run, and something may have changed it since.
+        [ "$rel_digest" != - ] || return 1
+        if [ -f "${5:-$4}" ]; then
+            [ "$(sha256_of "${5:-$4}")" != "$rel_digest" ] || return 1
+            warn "${5:-$4} is not the file GitHub lists for $1 $rel_tag. Deleting it and downloading it again."
+        fi
+        # Gone before the download, so a failed one can't fall back on it.
+        rm -f -- "$4" "${5:-$4}"
     fi
     return 0
 }
@@ -483,14 +508,14 @@ download_verified() {
         return 1
     fi
     if [ "$2" = - ]; then
-        warn "GitHub lists no SHA256 for $(basename -- "$1"). Accepting it unverified."
-        return 0
+        rm -f -- "$3"
+        warn "GitHub lists no SHA256 for $(basename -- "$1"), so there is nothing to check it against. Not using it."
+        return 1
     fi
     got=$(sha256_of "$3")
-    expect=$(printf '%s\n' "$2" | LC_ALL=C tr 'A-F' 'a-f')
-    if [ "$got" != "$expect" ]; then
+    if [ "$got" != "$2" ]; then
         rm -f -- "$3"
-        warn "SHA256 mismatch for $(basename -- "$1"). Expected $expect, got $got."
+        warn "SHA256 mismatch for $(basename -- "$1"). Expected $2, got $got."
         return 1
     fi
     return 0
@@ -814,31 +839,52 @@ ensure_cloudflared() {
         Darwin/arm64 | Darwin/aarch64) cf_asset=cloudflared-darwin-arm64.tgz ;;
     esac
     [ -n "$cf_asset" ] || die "No cloudflared build for $os $arch."
-    if ! check_release cloudflared cloudflare/cloudflared "$cf_asset" "$cf_bin"; then
-        return 0
+    # On macOS cloudflared comes in an archive, and GitHub's SHA256 is for that.
+    # So the archive is kept, to check on every start.
+    cf_file=$cf_bin
+    case $cf_asset in
+        *.tgz) cf_file=$pdd/cloudflared.tgz ;;
+    esac
+    if check_release cloudflared cloudflare/cloudflared "$cf_asset" "$cf_bin" "$cf_file"; then
+        info "Downloading cloudflared $rel_tag..."
+        if download_verified "$rel_url" "$rel_digest" "$cf_file.part"; then
+            chmod 755 "$cf_file.part"
+            mv -f -- "$cf_file.part" "$cf_file"
+            if [ "$cf_file" != "$cf_bin" ]; then unpack_cloudflared; fi
+            version_set cloudflared "$rel_tag"
+        elif [ -e "$cf_bin" ]; then
+            warn "Keeping the existing cloudflared."
+        else
+            die "Could not download cloudflared."
+        fi
+    elif [ "$cf_file" != "$cf_bin" ] && [ -f "$cf_file" ]; then
+        # Unpacked again each time, so what runs is what was checked.
+        unpack_cloudflared
     fi
-    info "Downloading cloudflared $rel_tag..."
-    cf_part=$pdd/tmp/cloudflared.download
-    if download_verified "$rel_url" "$rel_digest" "$cf_part"; then
-        case $cf_asset in
-            *.tgz)
-                unpack_tgz "$cf_part" "$pdd/tmp/cloudflared-unpack" || :
-                rm -f -- "$cf_part"
-                [ -f "$pdd/tmp/cloudflared-unpack/cloudflared" ] || die "Unpacking cloudflared failed."
-                mv -f -- "$pdd/tmp/cloudflared-unpack/cloudflared" "$cf_bin.part"
-                rm -rf -- "$pdd/tmp/cloudflared-unpack"
-                ;;
-            *)
-                mv -f -- "$cf_part" "$cf_bin.part"
-                ;;
-        esac
-        chmod 755 "$cf_bin.part"
-        mv -f -- "$cf_bin.part" "$cf_bin"
-        version_set cloudflared "$rel_tag"
-    elif [ -e "$cf_bin" ]; then
-        warn "Keeping the existing cloudflared."
-    else
-        die "Could not download cloudflared."
+}
+
+unpack_cloudflared() { # cf_file, the macOS archive -> cf_bin
+    unpack_tgz "$cf_file" "$pdd/tmp/cloudflared-unpack" || :
+    [ -f "$pdd/tmp/cloudflared-unpack/cloudflared" ] || die "Unpacking cloudflared failed."
+    chmod 755 "$pdd/tmp/cloudflared-unpack/cloudflared"
+    mv -f -- "$pdd/tmp/cloudflared-unpack/cloudflared" "$cf_bin"
+    rm -rf -- "$pdd/tmp/cloudflared-unpack"
+}
+
+# Stops when something already answers on the port. Otherwise the tunnel would
+# put that program on the internet: until copyparty gives up on the port, or
+# for as long as partydrop runs when the two only overlap on IPv4 or IPv6.
+check_port() {
+    if "$venv_py" -c '
+import socket, sys
+for host in ("127.0.0.1", "::1"):
+    try:
+        socket.create_connection((host, int(sys.argv[1])), 1).close()
+    except OSError:
+        continue
+    sys.exit(0)
+sys.exit(1)' "$port"; then
+        die "Port $port is already in use on this computer, maybe by another partydrop. Stop that program, or pick another port with -p."
     fi
 }
 
@@ -867,7 +913,7 @@ start_tunnel() { # 0 with tunnel_url set, 1 after two failed attempts
         : >"$cf_log"
         info "Starting Cloudflare tunnel (attempt $attempt of 2)..."
         "$cf_bin" tunnel --config "$pdd/cloudflared.yml" --no-autoupdate \
-            --url "http://localhost:$port" >/dev/null 2>"$cf_log" &
+            --url "http://127.0.0.1:$port" >/dev/null 2>"$cf_log" &
         cf_pid=$!
         waited=0
         while [ "$waited" -lt 20 ]; do
@@ -1142,6 +1188,7 @@ check_self_update
 find_python
 ensure_copyparty
 ensure_venv
+check_port
 
 if [ "$tunnel" = ask ]; then
     if [ -t 0 ]; then
@@ -1157,6 +1204,8 @@ if [ "$tunnel" = yes ]; then
     # Asked about it above already, unless -t skipped the question.
     if [ "$seen_t" -eq 1 ]; then tunnel_terms; fi
     ensure_cloudflared
+    # Again, since the question or the download may have taken a while.
+    check_port
     if ! start_tunnel; then
         if [ -t 0 ] && ask_yes_no "Tunnel failed. Run without it? [y/N]" n; then
             tunnel=no
@@ -1227,7 +1276,6 @@ if [ "$copied" -eq 1 ]; then
 fi
 printf '%s==================================================%s\n\n' "$c_bold" "$c_off"
 
-cd -- "$pdd" || die "Cannot enter $pdd"
 while :; do
     set +e
     "$venv_py" "$cp_bin" -c "$pdd/copyparty.conf"
