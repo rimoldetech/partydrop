@@ -149,7 +149,15 @@ fi
 # --------------------------------------------------------------------------
 # Paths and containment
 # --------------------------------------------------------------------------
-root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || die "Cannot find the script folder."
+# real_dir dir -> prints the folder's full path, spelled the way it is on disk.
+# The shell's own pwd keeps the letter case it was given, and on macOS copyparty
+# answers 404 to everything when that isn't the folder's own.
+real_dir() {
+    CDPATH='' cd -- "$1" || return 1
+    env pwd -P 2>/dev/null || pwd -P
+}
+
+root=$(real_dir "$(dirname -- "$0")") || die "Cannot find the script folder."
 self_name=$(basename -- "$0")
 pdd=$root/pdd
 vfile=$pdd/versions.txt
@@ -198,7 +206,7 @@ is_inside() {
 share=$root
 if [ "$seen_d" -eq 1 ]; then
     [ -d "$share_arg" ] || die "-d: not a folder: $share_arg"
-    share=$(CDPATH='' cd -- "$share_arg" && pwd -P) || die "-d: cannot open $share_arg"
+    share=$(real_dir "$share_arg") || die "-d: cannot open $share_arg"
 fi
 if is_inside "$share" "$pdd"; then
     die "-d: cannot share pdd/ or a folder inside it, since that's where the login is kept: $share"

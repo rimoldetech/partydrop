@@ -16,6 +16,10 @@ Update if you've ever given the login to someone you don't fully trust. If you h
 - macOS: `pdd/cloudflared.tgz` is kept, since that's the file GitHub's SHA256 is for.
 - The changelog is `CHANGELOG.md` instead of `changes.md`, in the repo and in the release zip. It uses the Keep a Changelog format, since that sorts changes by kind and links each version to its code.
 
+### Fixed
+
+- macOS: `-d` works with a folder typed in other letter case than its own, like `-d ~/downloads` for `Downloads`. copyparty checks the letter case and gave a 404 for everything in it.
+
 ### Security
 
 - Linux and macOS: someone with the login could upload a Python file that ran on your computer the next time you started partydrop, since Python looks for its modules in the current folder first. partydrop now works from `pdd/`.
