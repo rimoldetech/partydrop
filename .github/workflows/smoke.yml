@@ -23,6 +23,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     env:
       PARTYDROP_GITHUB_TOKEN: ${{ github.token }}
     steps:
@@ -77,6 +78,20 @@ jobs:
           stop() {
             pkill -INT -f copyparty-sfx.py || true
             wait "$pid" || true
+          }
+          # ends_by_itself LOG ARGS...: for a run that should refuse to start.
+          # Sets $rc, to 124 if it had to be stopped after 60 seconds.
+          ends_by_itself() {
+            log=$1; shift
+            rc=0
+            sh ./partydrop.sh "$@" </dev/null >"$log" 2>&1 &
+            pid=$!
+            for i in $(seq 1 60); do
+              kill -0 "$pid" 2>/dev/null || { wait "$pid" || rc=$?; return 0; }
+              sleep 1
+            done
+            stop
+            rc=124
           }
           field() { sed -n "s/^  $1: *//p" "$2" | head -n 1; }
           # code PATH: HTTP status for PATH, logged in with the login from $log
@@ -163,12 +178,26 @@ jobs:
 
           echo "::group::A port another program has"
           for addr in 127.0.0.1 ::1; do
-            python3 -m http.server --bind "$addr" 3923 >/dev/null 2>&1 &
+            # Not http.server: on macOS it looks up the name of ::1 before it
+            # listens, which takes a while.
+            rm -f "$RUNNER_TEMP/listening"
+            python3 -c '
+          import socket, sys
+          s = socket.socket(socket.AF_INET6 if ":" in sys.argv[1] else socket.AF_INET)
+          s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+          s.bind((sys.argv[1], 3923))
+          s.listen()
+          open(sys.argv[2], "w").close()
+          while True:
+              s.accept()[0].close()
+          ' "$addr" "$RUNNER_TEMP/listening" &
             other=$!
-            sleep 2
-            if kill -0 "$other" 2>/dev/null; then
-              rc=0
-              sh ./partydrop.sh -t -n </dev/null >port.log 2>&1 || rc=$?
+            for i in $(seq 1 20); do
+              [ ! -e "$RUNNER_TEMP/listening" ] && kill -0 "$other" 2>/dev/null || break
+              sleep 1
+            done
+            if [ -e "$RUNNER_TEMP/listening" ]; then
+              ends_by_itself port.log -t -n
               cat port.log
               kill "$other"
               [ "$rc" = 1 ] || fail "exit code $rc with the port taken on $addr"
@@ -203,7 +232,7 @@ jobs:
             name=$(basename "$PWD")
             c_ver2=$(code "/$name/pdd/versions.txt"); c_readme2=$(code "/$name/README.md")
             stop; cat cap2.log
-            rc=0; sh ./partydrop.sh -T -d "$upper/PDD" </dev/null >cap3.log 2>&1 || rc=$?
+            ends_by_itself cap3.log -T -d "$upper/PDD"
             cat cap3.log
             echo "::endgroup::"
             [ "$c_ver" != 200 ] || fail "/pdd/versions.txt was served"
@@ -351,6 +380,7 @@ jobs:
       matrix:
         shell: [powershell, pwsh]
     runs-on: windows-latest
+    timeout-minutes: 30
     env:
       PARTYDROP_GITHUB_TOKEN: ${{ github.token }}
     steps:
